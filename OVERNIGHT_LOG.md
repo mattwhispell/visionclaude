@@ -23,7 +23,11 @@ and the running channel were not touched.
 |---|---|---|
 | `67fc73a` (main) | Task 0: main's battery redesign + settings backup compiled first try, no fixes needed | green |
 | `13d6ccb` | Multiple hosts: hosts list, one connection per host, voice switching, routing, host chip | green |
-| next | Host setup script, activity hook, add-host link + QR, short spoken replies | see below |
+| `fa46184` | Host setup script, activity hook, add-host link + QR, short spoken replies | green |
+| `51ca958` | Snapshot policy, sound cues, follow-up window setting, main screen polish | green |
+| `55d3871` | Voice approvals (answer Claude Code's Allow/Deny prompts from the phone) | see CI |
+| `923baf2` | Unit tests + simulator test job in CI | see CI |
+| `b4c8b3c` | Security: `/files/` (TTS audio, attachments) now needs the token | see CI |
 
 ### Multiple hosts (Task 1)
 - **Settings → Hosts** replaces the old Host/Port/Token fields. Your current server becomes a host
@@ -77,6 +81,46 @@ and the running channel were not touched.
 - Spoken text is cleaned of markdown, code blocks ("code on screen") and URLs before TTS.
 - Fixed a race in `SpeechManager`: a finished or cancelled earlier utterance could mark a newer one
   as done, so the app started listening over a reply.
+- **Snapshots: Always / Auto / Never** (Settings → Video Source). **Auto is the new default**: a
+  picture goes only with questions that sound visual ("what's this", "read the label", "how many…")
+  or when a camera mode (Mechanic, HVAC, Documents…) is on. The glasses camera is only warmed up
+  for those. Pick Always for the old behaviour.
+- Snapshots are downscaled to 1280 px on the longest side (fewer bytes and tokens, text still
+  readable).
+- **Sound cues** (Settings → Voice, on by default): rising notes = listening, a high blip = sent,
+  falling notes = reply, low notes = error, and a soft tick every 3 s while Claude thinks.
+- **Follow-up window** slider (5–30 s, default 10): how long after a reply you can talk without
+  "Hey Claude".
+- Main screen with the glasses: shows the glasses battery next to the source icon, and the last
+  snapshot or "Double-tap the glasses to ask" instead of the old "Receiving stream..." spinner
+  (the camera is off between questions, so there was never a stream to receive). The unused
+  live-video view is gone; Frame Interval only shows for the iPhone camera.
+
+### Voice approvals (from the Task 2 "investigate first" item)
+- Claude Code **does** relay tool approvals to channels (documented: capability
+  `experimental['claude/channel/permission']`, request `notifications/claude/channel/permission_request`,
+  verdict `notifications/claude/channel/permission` with `allow`/`deny`; Claude Code 2.1.234+).
+- Implemented, **off by default**: add `VISIONCLAUDE_PERMISSION_RELAY=1` to
+  `%USERPROFILE%\.claude\channels\visionclaude\.env` and restart the channel. Then the phone says
+  "PC wants to run a command: List files. Allow or deny?" and shows an Allow / Deny card with the
+  tool's input. The computer's dialog stays open too; first answer wins; each answer covers one call.
+- Safety: any "no"-type word is a deny; an approval must be short and not a question ("what does it
+  do?" makes it ask again); only request ids Claude Code issued are answered, once; they expire
+  after 10 minutes. Off by default because anyone with the token could then approve tool use.
+- Tested on the PC with a fake Claude Code client (port 18791). Not tested with real Claude Code.
+
+### Tests (Task 3)
+- New `ClaudeVisionTests` target and a separate **test** job in the workflow (simulator), so a
+  failing test never blocks the IPA. Covers host commands and routing, wake word, snapshot policy,
+  spoken-text cleanup, approval answers, add-host links, host URLs, migrating old settings,
+  default-host mirroring and the settings backup round trip.
+- Wake-word matching moved into `Models/WakeWord.swift` so it can be tested. When the app is
+  launched as the test host it skips the glasses toolkit, camera and mic.
+
+### Security fix
+- `/files/` (ElevenLabs audio of Claude's replies, files Claude attached) was served **before** the
+  token check, so anyone who could reach the port and guess `tts-<milliseconds>.mp3` could fetch it.
+  It now needs the token; the app adds `?token=` to those URLs. (Only matters with ElevenLabs on.)
 
 ## Decisions I made instead of asking
 
@@ -91,6 +135,11 @@ and the running channel were not touched.
   never reachable from the UI.
 - Add-host links always ask before adding, because a link could otherwise add a computer that
   receives your questions and photos.
+- Snapshot mode defaults to **Auto** (battery); the old behaviour is one tap away (Always).
+- Voice approvals are opt-in on each computer, not a phone setting, because the risk (anyone with
+  the token approving tool use) is on the computer's side.
+- The approval prompt is shown as a card on the main screen, not a modal alert, so it doesn't
+  fight the voice flow.
 
 ## Morning test checklist
 
@@ -108,6 +157,16 @@ Hosts:
 Voice:
 - [ ] Ask for something long ("list the files in this folder"): it should speak a short summary and
       show the full answer (needs the PC's channel restarted).
+- [ ] Sound cues: double-tap → rising notes; after the question → blip; soft ticks while waiting;
+      falling notes before the answer. Turn them off in Settings → Voice if they're annoying.
+- [ ] Snapshots on Auto: "what's this?" sends a picture (thumbnail in the transcript); "what time is
+      it?" doesn't. Mechanic mode always sends one.
+- [ ] Main screen with glasses: battery % shows; the hint says "Double-tap the glasses to ask".
+
+Voice approvals (after adding `VISIONCLAUDE_PERMISSION_RELAY=1` to the PC's `.env` and restarting):
+- [ ] Ask something that makes Claude run a command not on its allow list: the phone reads the
+      request and shows the card. Say "allow": it runs. Next time say "no": it's denied.
+- [ ] Answer on the PC instead: the card on the phone goes away when the reply arrives.
 
 ## Things you need to do
 
@@ -116,3 +175,8 @@ Voice:
   the shortcut, scan the QR code with the phone.
 - **Activity hook** (optional, for routing by topic): on each computer run
   `bun ClaudeVision\channel\hooks\install-context-hook.ts`, then restart open Claude Code sessions.
+- **Voice approvals** (optional): add `VISIONCLAUDE_PERMISSION_RELAY=1` to
+  `%USERPROFILE%\.claude\channels\visionclaude\.env` on each computer you want it on, restart the
+  channel. Needs Claude Code 2.1.234+ (`claude --version`; this PC has 2.1.341).
+- Install the new IPA **and** restart the channel together: the new server wants the token for
+  audio files, which the old app doesn't send (only matters with ElevenLabs on).
