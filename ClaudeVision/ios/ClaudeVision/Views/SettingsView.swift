@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct SettingsView: View {
     @Binding var config: ClaudeConfig
@@ -14,6 +15,10 @@ struct SettingsView: View {
     @State private var isTesting = false
     @State private var showRayBanInstructions = false
     @State private var showAddCustomMode = false
+    @State private var showExporter = false
+    @State private var showImporter = false
+    @State private var exportData: Data?
+    @State private var backupMessage: String?
 
     // Anthropic brand accent
     private let accentColor = Color(red: 232/255, green: 123/255, blue: 53/255)
@@ -41,6 +46,17 @@ struct SettingsView: View {
 
                 // -- ElevenLabs --
                 elevenLabsSection
+
+                // -- Backup --
+                backupSection
+            }
+            .fileExporter(isPresented: $showExporter, item: exportData,
+                          contentTypes: [.propertyList], defaultFilename: "VisionClaude Settings") { result in
+                if case .failure(let error) = result { backupMessage = "Save failed: \(error.localizedDescription)" }
+                else { backupMessage = "Saved." }
+            }
+            .fileImporter(isPresented: $showImporter, allowedContentTypes: [.propertyList]) { result in
+                importSettings(result)
             }
             .listStyle(.insetGrouped)
             .navigationTitle("Settings")
@@ -518,6 +534,56 @@ struct SettingsView: View {
                 .font(.subheadline.weight(.semibold))
         } footer: {
             Text("Controls how long VisionClaude waits after you stop speaking before sending your message. Lower values feel snappier.")
+        }
+    }
+
+    // MARK: - Backup Section
+
+    private var backupSection: some View {
+        Section {
+            Button {
+                config.save() // make sure the file has the latest values
+                exportData = SettingsBackup.export()
+                showExporter = exportData != nil
+            } label: {
+                HStack(spacing: 14) {
+                    settingIcon("square.and.arrow.up", color: .blue)
+                    Text("Save Settings to Files").foregroundStyle(.primary)
+                }
+            }
+            Button {
+                showImporter = true
+            } label: {
+                HStack(spacing: 14) {
+                    settingIcon("square.and.arrow.down", color: .blue)
+                    Text("Load Settings from Files").foregroundStyle(.primary)
+                }
+            }
+            if let backupMessage {
+                Text(backupMessage).font(.caption).foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("Backup")
+        } footer: {
+            Text("Settings are also backed up automatically and come back after a reinstall signed with the same Apple ID. The file contains your channel token, so keep it private.")
+        }
+    }
+
+    private func importSettings(_ result: Result<URL, Error>) {
+        do {
+            let url = try result.get()
+            let accessing = url.startAccessingSecurityScopedResource()
+            defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+            guard SettingsBackup.restore(try Data(contentsOf: url)) else {
+                backupMessage = "That file isn't a VisionClaude settings backup."
+                return
+            }
+            config = ClaudeConfig.load()
+            modeManager.loadModes()
+            SettingsBackup.saveToKeychain()
+            backupMessage = "Settings loaded. Tap Connect to use them."
+        } catch {
+            backupMessage = "Load failed: \(error.localizedDescription)"
         }
     }
 

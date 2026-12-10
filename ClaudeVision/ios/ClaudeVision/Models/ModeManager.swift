@@ -71,7 +71,7 @@ class ModeManager: ObservableObject {
 
     // MARK: - Persistence
 
-    private func loadModes() {
+    func loadModes() {
         // Load built-in modes
         var modes = VisionMode.builtInModes
 

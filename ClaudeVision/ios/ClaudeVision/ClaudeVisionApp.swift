@@ -3,7 +3,11 @@ import MWDATCore
 
 @main
 struct ClaudeVisionApp: App {
+    @Environment(\.scenePhase) private var scenePhase
+
     init() {
+        // Before anything reads settings: bring them back after a delete-and-reinstall.
+        SettingsBackup.restoreFromKeychainIfFreshInstall()
         do {
             try Wearables.configure()
             print("[App] DAT SDK configured")
@@ -16,6 +20,9 @@ struct ClaudeVisionApp: App {
         WindowGroup {
             ContentView()
                 .preferredColorScheme(.dark)
+                .onChange(of: scenePhase) { _, phase in
+                    if phase == .background { SettingsBackup.saveToKeychain() }
+                }
                 .onOpenURL { url in
                     // Handle Meta AI callback after registration/permission
                     guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
