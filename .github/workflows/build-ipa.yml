@@ -1,4 +1,4 @@
-# Builds an unsigned VisionClaude .ipa for sideloading (Sideloadly signs it).
+# Builds a VisionClaude .ipa for sideloading (Sideloadly re-signs it with your Apple ID).
 # Put this file at .github/workflows/build-ipa.yml in your fork.
 name: Build unsigned IPA
 
@@ -8,6 +8,14 @@ on:
       team_id:
         description: Your Apple Team ID (Meta's glasses toolkit reads it from Info.plist)
         required: true
+      meta_app_id:
+        description: Meta Wearables App ID (leave 0 for Developer Mode)
+        required: false
+        default: "0"
+      client_token:
+        description: Meta Wearables client token (leave empty for Developer Mode)
+        required: false
+        default: ""
 
 jobs:
   build:
@@ -15,17 +23,25 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - name: Select newest Xcode
+        run: |
+          # The Meta glasses toolkit 1.x needs Xcode 26.4 or newer
+          XCODE=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+          sudo xcode-select -s "$XCODE"
+          xcodebuild -version
+
       - name: Generate Xcode project
         working-directory: ClaudeVision/ios
         run: |
-          # App code uses StreamSession, which the Meta toolkit changed in 0.6.0 (init) and 0.7.0 (rename)
-          sed -i '' 's/from: "0.5.0"/exactVersion: "0.5.0"/' project.yml
-          grep -q 'exactVersion: "0.5.0"' project.yml
           brew install xcodegen
           xcodegen generate
 
       - name: Build (no code signing)
         working-directory: ClaudeVision/ios
+        env:
+          TEAM_ID: ${{ inputs.team_id }}
+          META_APP_ID: ${{ inputs.meta_app_id }}
+          CLIENT_TOKEN: ${{ inputs.client_token }}
         run: |
           xcodebuild build \
             -project ClaudeVision.xcodeproj \
@@ -34,7 +50,9 @@ jobs:
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath build \
-            DEVELOPMENT_TEAM="${{ inputs.team_id }}" \
+            DEVELOPMENT_TEAM="$TEAM_ID" \
+            META_APP_ID="${META_APP_ID:-0}" \
+            CLIENT_TOKEN="$CLIENT_TOKEN" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
 
       - name: Package .ipa
@@ -42,6 +60,16 @@ jobs:
         run: |
           mkdir Payload
           cp -R build/Build/Products/Release-iphoneos/ClaudeVision.app Payload/
+          APP=Payload/ClaudeVision.app
+          # Ad-hoc sign so the app carries its entitlements (Wi-Fi hotspot access for the
+          # glasses camera). Sideloadly re-signs with your Apple ID and keeps them.
+          if [ -d "$APP/Frameworks" ]; then
+            find "$APP/Frameworks" -maxdepth 1 \( -name '*.framework' -o -name '*.dylib' \) \
+              -exec codesign --force --sign - {} \;
+          fi
+          codesign --force --sign - --entitlements ClaudeVision/ClaudeVision.entitlements "$APP"
+          codesign -d --entitlements - "$APP"
+          echo "MetaAppID: $(/usr/libexec/PlistBuddy -c 'Print :MWDAT:MetaAppID' "$APP/Info.plist")"
           zip -qr ClaudeVision.ipa Payload
 
       - uses: actions/upload-artifact@v5

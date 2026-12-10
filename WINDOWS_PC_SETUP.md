@@ -10,7 +10,7 @@ How it works: iPhone app → WebSocket on port `18790` → `ClaudeVision/channel
 
 ## Already done (on the laptop)
 
-- The user's fork `https://github.com/mattwhispell/visionclaude` builds the iOS app with `.github/workflows/build-ipa.yml`. The Meta glasses toolkit is pinned to 0.5.0, because the app's code doesn't compile with newer versions. The app is sideloaded with Sideloadly. **Nothing iOS-related needs doing here.**
+- The user's fork `https://github.com/mattwhispell/visionclaude` builds the iOS app with `.github/workflows/build-ipa.yml`. The Meta glasses toolkit was first pinned to 0.5.0, but current glasses (firmware 130+, Meta AI 302+) never showed up as a device with it, so `RayBanManager.swift` was ported to toolkit 1.1.1 (session → camera → stream over Wi-Fi). That needs the Hotspot Configuration and Wi-Fi Info entitlements, which the workflow embeds with an ad-hoc signature before Sideloadly re-signs. The app is sideloaded with Sideloadly. **Nothing iOS-related needs doing here.**
 - On branch `windows-pc-setup`, `ClaudeVision/channel/server.ts` was patched: the last line called the macOS-only `open` command to open the dashboard, which would crash on Windows. It now skips that call on Windows.
 - The user has a Meta developer account and Developer Mode on in the Meta AI app.
 
