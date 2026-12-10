@@ -314,8 +314,17 @@ class SpeechManager: NSObject, ObservableObject {
 
     // MARK: - TTS
 
+    /// Play replies over high-quality Bluetooth audio (A2DP) instead of the voice-call link,
+    /// when the phone mic isn't in use (speech is recognized on the glasses).
+    var preferHighQualityOutput = false
+
     func speak(_ text: String) {
         isSpeaking = true
+        if preferHighQualityOutput && !isListening {
+            let session = AVAudioSession.sharedInstance()
+            try? session.setCategory(.playback, mode: .spokenAudio)
+            try? session.setActive(true)
+        }
 
         if let client = elevenLabsClient {
             speakWithElevenLabs(client, text: text)

@@ -1,6 +1,7 @@
 import Foundation
 import Combine
 import UIKit
+import AudioToolbox
 
 enum SessionState: String {
     case disconnected = "Disconnected"
@@ -29,6 +30,8 @@ class SessionViewModel: ObservableObject {
             )
             speechManager.setVoice(config.elevenLabsVoiceId)
             speechManager.setPauseThreshold(config.speechPauseThreshold)
+            rayBanManager.wantsGlassesSpeech = config.glassesSpeechEnabled
+            if !config.wakeWordEnabled { handsFree = false }
             config.save()
         }
     }
@@ -59,7 +62,10 @@ class SessionViewModel: ObservableObject {
         setupBindings()
         setupBridgeCallbacks()
         setupCodeDetection()
+        setupGlassesTriggers()
+        rayBanManager.wantsGlassesSpeech = config.glassesSpeechEnabled
         rayBanManager.startMonitoringRegistration()
+        startListenerWatchdog()
         speechManager.configureElevenLabs(
             apiKey: config.elevenLabsAPIKey,
             voiceId: config.elevenLabsVoiceId
@@ -109,6 +115,9 @@ class SessionViewModel: ObservableObject {
                 } else {
                     // Fallback to local TTS
                     self.state = .speaking
+                    // With glasses speech recognition the phone mic isn't needed, so play
+                    // through high-quality Bluetooth audio instead of the headset (HFP) link.
+                    self.speechManager.preferHighQualityOutput = self.usesGlassesSpeech
                     self.speechManager.speak(text)
                     self.observeSpeechCompletion()
                 }
@@ -121,7 +130,8 @@ class SessionViewModel: ObservableObject {
                 if status == "connected" {
                     self.state = .idle
                     self.errorMessage = nil
-                    try? AudioSessionManager.shared.configureForVoiceChat()
+                    // Phone speech recognition configures the mic itself when it starts;
+                    // opening the glasses' headset mic link early only costs battery.
                     self.startActiveFrameSource()
                 }
             }
@@ -204,7 +214,8 @@ class SessionViewModel: ObservableObject {
 
     func disconnect() {
         handsFree = false
-        speechManager.stopListening()
+        followUpUntil = .distantPast
+        stopListening()
         speechManager.stopSpeaking()
         cameraManager.stop()
         rayBanManager.stop()
@@ -223,20 +234,13 @@ class SessionViewModel: ObservableObject {
         cameraManager.stop()
         rayBanManager.stop()
 
-        if activeFrameSource == .rayBan {
-            // Reconfigure audio session for Bluetooth, then route mic
+        if activeFrameSource == .rayBan && !config.glassesSpeechEnabled {
+            // Phone speech recognition: route the mic to the glasses. Retry after the
+            // toolkit has had time to set up, since it may reset the audio route.
             try? AudioSessionManager.shared.configureForVoiceChat()
-            // Retry mic routing after DAT SDK has had time to set up streaming
-            // The SDK may reset the audio route when it starts
             for delay in [0.5, 1.5, 3.0] {
                 DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
                     AudioSessionManager.shared.routeToBluetoothMicIfAvailable()
-                }
-            }
-            if isConnected && !speechManager.isListening {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
-                    self?.handsFree = true
-                    self?.startListening()
                 }
             }
         }
@@ -274,53 +278,155 @@ class SessionViewModel: ObservableObject {
     }
 
     // MARK: - Voice
+    //
+    // Battery: nothing listens unless it has to. Listening is wanted only while
+    //  - hands-free mode is on ("Hey Claude" enabled and the mic button turned on), or
+    //  - a window is open: after a touchpad double-tap, "Hey Meta, start <app>", the mic
+    //    button in push-to-talk mode, a bare "Hey Claude", or right after a reply, or
+    //  - an utterance is in progress.
+    // A watchdog starts listening when it's wanted and not working, and stops it when it isn't.
+    // Speech recognition runs on the glasses when possible (no phone mic, no HFP link),
+    // otherwise on the phone.
 
-    /// The mic button turns hands-free mode on and off. While on, the app keeps listening:
-    /// after every reply, after errors, and whenever the mic silently stops delivering audio.
-    func toggleListening() {
-        if handsFree || speechManager.isListening {
-            handsFree = false
-            speechManager.stopListening()
-            state = .idle
-        } else {
-            audioInterrupted = false // an interruption that ended without .shouldResume never clears it
-            handsFree = true
-            startListening()
+    private enum ListeningEngine { case phone, glasses }
+    private var listeningVia: ListeningEngine?
+    private var glassesUtteranceStartedAt: Date?
+
+    @Published private(set) var handsFree = false
+    private var listenerWatchdog: Timer?
+    private var audioInterrupted = false
+
+    /// Speech recognition on the glasses (beta), when enabled and the glasses accepted it.
+    var usesGlassesSpeech: Bool {
+        activeFrameSource == .rayBan && config.glassesSpeechEnabled && rayBanManager.canTranscribe
+    }
+
+    private var isListeningNow: Bool { listeningVia != nil }
+
+    private var utteranceStartedAt: Date? {
+        switch listeningVia {
+        case .glasses: return glassesUtteranceStartedAt
+        case .phone: return speechManager.utteranceStartedAt
+        case nil: return nil
         }
     }
 
-    @Published private(set) var handsFree = false {
-        didSet { handsFree ? startListenerWatchdog() : stopListenerWatchdog() }
+    private var listeningWanted: Bool {
+        guard isConnected, !audioInterrupted else { return false }
+        if activeFrameSource == .rayBan && !rayBanManager.isWorn { return false }
+        return (handsFree && config.wakeWordEnabled)
+            || Date() < followUpUntil
+            || (isListeningNow && utteranceStartedAt != nil)
     }
-    private var listenerWatchdog: Timer?
+
+    /// The mic button. With "Hey Claude" enabled it turns hands-free mode on and off;
+    /// otherwise it's push-to-talk, like a double-tap on the glasses.
+    func toggleListening() {
+        if config.wakeWordEnabled {
+            if handsFree || isListeningNow {
+                handsFree = false
+                endListening()
+            } else {
+                audioInterrupted = false // an interruption that ended without .shouldResume never clears it
+                handsFree = true
+                startListening()
+            }
+        } else if isListeningNow {
+            endListening()
+        } else {
+            audioInterrupted = false
+            pushToTalk()
+        }
+    }
+
+    /// A question is coming: touchpad double-tap, "Hey Meta, start <app>", or the mic button.
+    /// No wake word needed; the camera starts now so the snapshot is ready when they finish.
+    func pushToTalk() {
+        guard isConnected, state != .thinking else { return }
+        if speechManager.isSpeaking { speechManager.stopSpeaking() }
+        openFollowUpWindow()
+        if activeFrameSource == .rayBan { rayBanManager.warmUpCamera() }
+        AudioServicesPlaySystemSound(1113) // "begin listening" tick, played on the glasses
+        startListening()
+    }
+
+    private func endListening() {
+        followUpUntil = .distantPast
+        stopListening()
+        rayBanManager.coolDownCamera()
+        state = isConnected ? .idle : .disconnected
+    }
+
+    private func setupGlassesTriggers() {
+        rayBanManager.onDoubleTap = { [weak self] in self?.pushToTalk() }
+        rayBanManager.onVoiceInvocation = { [weak self] in self?.pushToTalk() }
+        rayBanManager.onTranscription = { [weak self] text, isFinal in
+            self?.handleGlassesTranscription(text, isFinal: isFinal)
+        }
+    }
 
     private func startListenerWatchdog() {
         listenerWatchdog?.invalidate()
-        listenerWatchdog = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+        listenerWatchdog = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.checkListener() }
         }
     }
 
-    private func stopListenerWatchdog() {
-        listenerWatchdog?.invalidate()
-        listenerWatchdog = nil
-    }
-
-    /// Restarts the mic if hands-free is on, nothing else is happening, and no audio is arriving.
+    /// Starts listening when it's wanted but not working; stops it when it's no longer wanted.
     private func checkListener() {
-        guard handsFree, isConnected, !isProcessing, !audioInterrupted,
-              state != .speaking, state != .thinking, !speechManager.isSpeaking,
-              !speechManager.isHearingAudio else { return }
-        print("[Session] Listener not hearing audio — restarting mic")
-        startListening()
+        rayBanManager.checkTranscriptionHealth()
+        guard !isProcessing, state != .speaking, state != .thinking, !speechManager.isSpeaking else { return }
+
+        guard listeningWanted else {
+            if isListeningNow && utteranceStartedAt == nil {
+                print("[Session] Nothing to listen for — mic off")
+                endListening()
+            }
+            return
+        }
+
+        // Switch engines if glasses speech became available or unavailable.
+        let engine: ListeningEngine = usesGlassesSpeech ? .glasses : .phone
+        if isListeningNow && listeningVia != engine {
+            startListening()
+            return
+        }
+
+        switch engine {
+        case .phone:
+            if !speechManager.isHearingAudio {
+                print("[Session] Phone mic not hearing audio — restarting")
+                startListening()
+            }
+        case .glasses:
+            let since = rayBanManager.transcribingSince
+            // Known issue: glasses recognition silently stops reporting after ~1 minute.
+            let stale = since.map { Date().timeIntervalSince($0) > 50 } ?? false
+            if !isListeningNow || (stale && glassesUtteranceStartedAt == nil) {
+                startListening()
+            }
+        }
     }
 
     func startListening(isRetry: Bool = false) {
         if speechManager.isSpeaking {
             speechManager.stopSpeaking()
         }
+        stopListening()
+        currentTranscription = ""
+
+        if usesGlassesSpeech {
+            glassesUtteranceStartedAt = nil
+            rayBanManager.startTranscribing()
+            listeningVia = .glasses
+            state = .listening
+            errorMessage = nil
+            return
+        }
+
         do {
             try speechManager.startListening()
+            listeningVia = .phone
             state = .listening
             errorMessage = nil
         } catch {
@@ -337,21 +443,55 @@ class SessionViewModel: ObservableObject {
         }
     }
 
+    private func stopListening() {
+        speechManager.stopListening()
+        rayBanManager.stopTranscribing()
+        listeningVia = nil
+    }
+
+    private func handleGlassesTranscription(_ text: String, isFinal: Bool) {
+        guard listeningVia == .glasses else { return }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if glassesUtteranceStartedAt == nil { glassesUtteranceStartedAt = Date() }
+        currentTranscription = trimmed
+        warmCameraIfAddressed(trimmed)
+        if isFinal { utteranceEnded(trimmed) }
+    }
+
+    /// Start the camera as soon as speech looks like it's for Claude.
+    private func warmCameraIfAddressed(_ partial: String) {
+        guard activeFrameSource == .rayBan, !partial.isEmpty else { return }
+        let started = utteranceStartedAt ?? Date()
+        if !config.wakeWordEnabled || started < followUpUntil || matchesWakeWord(partial) {
+            rayBanManager.warmUpCamera()
+        }
+    }
+
+    private func utteranceEnded(_ text: String) {
+        let startedAt = utteranceStartedAt ?? Date()
+        stopListening()
+        guard let command = commandAfterWakeWord(text, startedAt: startedAt) else {
+            print("[Session] No wake word, ignoring: \"\(text.prefix(60))\"")
+            if Date() >= followUpUntil { rayBanManager.coolDownCamera() }
+            if listeningWanted { startListening() } else { endListening() }
+            return
+        }
+        Task { await handleUserSpeech(command) }
+    }
+
     private func setupBindings() {
         speechManager.$transcribedText
             .receive(on: RunLoop.main)
-            .assign(to: &$currentTranscription)
+            .sink { [weak self] text in
+                guard let self, self.listeningVia == .phone else { return }
+                self.currentTranscription = text
+                self.warmCameraIfAddressed(text)
+            }
+            .store(in: &cancellables)
 
         speechManager.onSpeechPause = { [weak self] text in
-            Task { @MainActor in
-                guard let self else { return }
-                guard let command = self.commandAfterWakeWord(text) else {
-                    print("[Session] No wake word, ignoring: \"\(text.prefix(60))\"")
-                    self.startListening()
-                    return
-                }
-                await self.handleUserSpeech(command)
-            }
+            Task { @MainActor in self?.utteranceEnded(text) }
         }
 
         speechManager.setPauseThreshold(config.speechPauseThreshold)
@@ -359,7 +499,7 @@ class SessionViewModel: ObservableObject {
         NotificationCenter.default.publisher(for: .audioInterruptionBegan)
             .sink { [weak self] _ in
                 self?.audioInterrupted = true
-                self?.speechManager.stopListening()
+                self?.stopListening()
                 self?.speechManager.stopSpeaking()
                 self?.state = .idle
             }
@@ -378,20 +518,21 @@ class SessionViewModel: ObservableObject {
         pattern: #"\b(hey|hi|ok|okay)[\s,]+(claude|cloud|clod|claud|clawed)\b[\s,.!?]*"#,
         options: .caseInsensitive
     )
-    /// Speech that *starts* before this time is sent without the wake word: a follow-up
-    /// right after Claude finishes answering, or the sentence after a bare "Hey Claude".
+    /// Speech that *starts* before this time is sent without the wake word: after a
+    /// double-tap, right after Claude finishes answering, or after a bare "Hey Claude".
     private var followUpUntil: Date = .distantPast
     private let followUpWindow: TimeInterval = 10
-    private var audioInterrupted = false
 
     private func openFollowUpWindow() {
         followUpUntil = Date().addingTimeInterval(followUpWindow)
     }
 
-    /// What to send to Claude, or nil if the speech wasn't addressed to it.
-    private func commandAfterWakeWord(_ text: String) -> String? {
-        guard config.wakeWordEnabled else { return text }
+    private func matchesWakeWord(_ text: String) -> Bool {
+        wakeWord.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+    }
 
+    /// What to send to Claude, or nil if the speech wasn't addressed to it.
+    private func commandAfterWakeWord(_ text: String, startedAt: Date) -> String? {
         if let match = wakeWord.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
            let end = Range(match.range, in: text)?.upperBound {
             let command = text[end...].trimmingCharacters(in: .whitespacesAndNewlines)
@@ -402,8 +543,9 @@ class SessionViewModel: ObservableObject {
             return command
         }
 
-        // No wake word: accept it only if they started talking inside the follow-up window.
-        let startedAt = speechManager.utteranceStartedAt ?? Date()
+        // No wake word: accept it only if they started talking inside an open window.
+        // (With "Hey Claude" disabled, listening only ever happens inside a window.)
+        if !config.wakeWordEnabled { return text }
         return startedAt < followUpUntil ? text : nil
     }
 
@@ -417,6 +559,7 @@ class SessionViewModel: ObservableObject {
     private func handleUserSpeech(_ text: String) async {
         guard !isProcessing else { return }
         isProcessing = true
+        stopListening() // typed messages can arrive while the mic is on
 
         transcript.append(TranscriptMessage(role: .user, text: text))
         currentTranscription = ""
@@ -435,7 +578,8 @@ class SessionViewModel: ObservableObject {
             image = cameraManager.consumeFrame()
             source = "iphone"
         case .rayBan:
-            image = rayBanManager.consumeFrame()
+            // The camera is off between questions; this grabs one fresh frame.
+            image = await rayBanManager.takeSnapshot()
             source = "rayban"
         }
 
@@ -490,7 +634,7 @@ class SessionViewModel: ObservableObject {
     private func replyFinished() {
         guard state == .speaking else { return }
         openFollowUpWindow()
-        if handsFree && isConnected {
+        if listeningWanted {
             startListening()
         } else {
             state = isConnected ? .idle : .disconnected

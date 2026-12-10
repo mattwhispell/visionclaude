@@ -12,11 +12,19 @@ struct ClaudeConfig: Codable {
     // Optional so configs saved before this setting existed still decode (a missing key
     // would otherwise reset every setting to its default).
     var wakeWordSetting: Bool?
+    var glassesSpeechSetting: Bool?
 
-    /// Only send speech that starts with "Hey Claude".
+    /// Hands-free "Hey Claude" mode: the mic button keeps listening for the wake word.
+    /// Off by default: a double-tap on the glasses (push-to-talk) uses far less battery.
     var wakeWordEnabled: Bool {
-        get { wakeWordSetting ?? true }
+        get { wakeWordSetting ?? false }
         set { wakeWordSetting = newValue }
+    }
+
+    /// Recognize speech on the glasses (beta) instead of streaming their mic to the phone.
+    var glassesSpeechEnabled: Bool {
+        get { glassesSpeechSetting ?? true }
+        set { glassesSpeechSetting = newValue }
     }
 
     var baseURL: URL {

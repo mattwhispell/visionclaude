@@ -373,6 +373,15 @@ struct SettingsView: View {
                         Text("Stream: \(frameSourceStatus.label)")
                             .font(.caption)
                             .foregroundStyle(frameSourceStatus.isConnected ? .green : accentColor)
+                        if rayBanManager.isRunning {
+                            Text([
+                                rayBanManager.batteryLevel.map { "Battery \($0)%" },
+                                "Double-tap \(rayBanManager.inputsActive ? "on" : "off")",
+                                "Glasses speech \(rayBanManager.speechUnavailable ? "off" : "on")",
+                            ].compactMap { $0 }.joined(separator: " · "))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
 
@@ -470,8 +479,21 @@ struct SettingsView: View {
                 HStack(spacing: 14) {
                     settingIcon("ear", color: .green)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Wake Word")
-                        Text("Only send speech that starts with \"Hey Claude\"")
+                        Text("\"Hey Claude\" Hands-Free")
+                        Text("Mic button keeps listening for \"Hey Claude\". Off: double-tap the glasses touchpad (or tap the mic) to ask. Uses more battery.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .tint(accentColor)
+
+            Toggle(isOn: $config.glassesSpeechEnabled) {
+                HStack(spacing: 14) {
+                    settingIcon("waveform", color: .purple)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Speech Recognition on Glasses")
+                        Text("Beta. Saves battery and keeps reply audio high quality. Falls back to the phone if the glasses refuse it.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

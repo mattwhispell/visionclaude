@@ -3,12 +3,19 @@ import Combine
 import UIKit
 import MWDATCore
 import MWDATCamera
+import MWDATInputs
+import MWDATSpeech
 
-/// Streams video from Meta Ray-Ban glasses using the Wearables Device Access Toolkit 1.x.
+/// Owns the device session with the Meta Ray-Ban glasses and everything attached to it
+/// (Wearables Device Access Toolkit 1.1).
 ///
-/// Lifecycle (toolkit 1.x): register with Meta AI -> wait for an active device ->
-/// create and start a `DeviceSession` -> once `.started`, check/request camera
-/// permission -> `addCamera(config:)` -> `camera.stream.start()`.
+/// Battery: nothing streams while idle. The session stays started with the camera ready and
+/// its video stream off; the stream runs only for the few frames a snapshot needs.
+/// Beta capabilities (may be refused by the glasses; callers fall back):
+/// - Inputs: a touchpad double-tap arrives as `.select` → `onDoubleTap`.
+/// - Speech: speech recognition runs on the glasses → `onTranscription`, so the phone
+///   needs neither its mic (Bluetooth HFP) nor its own speech recognizer.
+/// - Voice invocations: "Hey Meta, start <app name>" → `onVoiceInvocation`.
 @MainActor
 class RayBanManager: NSObject, ObservableObject, FrameSource {
 
@@ -28,30 +35,64 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
     @Published var hasActiveDevice: Bool = false
     @Published var registrationState: String = "unregistered"
     @Published var isRegistered: Bool = false
+    @Published private(set) var batteryLevel: Int?
+    @Published private(set) var isWorn: Bool = true
+    @Published private(set) var inputsActive: Bool = false
+    @Published private(set) var isTranscribing: Bool = false
+    /// Glasses speech recognition was refused or keeps failing; use the phone's instead.
+    @Published private(set) var speechUnavailable: Bool = false
+
+    var onDoubleTap: (() -> Void)?
+    var onVoiceInvocation: (() -> Void)?
+    var onTranscription: ((_ text: String, _ isFinal: Bool) -> Void)?
+    /// Whether to ask for the glasses' microphone and set up speech recognition there.
+    var wantsGlassesSpeech = true
 
     // DAT SDK
     private var deviceSelector: AutoDeviceSelector?
     private var deviceSession: DeviceSession?
     private var camera: MWDATCamera.Camera?
+    private var inputs: Inputs?
+    private var speech: Speech?
+    private var invocations: VoiceInvocationsStream?
     private let sessionTokens = ListenerTokenBag()
     private let streamTokens = ListenerTokenBag()
+    private let inputTokens = ListenerTokenBag()
+    private let speechTokens = ListenerTokenBag()
+    private let deviceTokens = ListenerTokenBag()
+    private let invocationTokens = ListenerTokenBag()
+    private var inputsTask: Task<Void, Never>?
     private var deviceMonitorTask: Task<Void, Never>?
     private var registrationTask: Task<Void, Never>?
     private var startTask: Task<Void, Never>?
+    private var coolDownTask: Task<Void, Never>?
     /// Bumped on every start/stop so callbacks from an old session are ignored.
     private var generation: Int = 0
+    private var capabilitiesStarted = false
+    private var wasPaused = false
 
-    private var frameInterval: TimeInterval = 1.0
     private var jpegQuality: CGFloat = 0.5
-    private var lastCaptureTime: Date = .distantPast
 
     /// How long to wait for the glasses to show up before giving up.
     private let deviceWaitTimeout: TimeInterval = 20
 
+    // Snapshot state
+    private var warmStartedAt: Date?
+    private var firstFrameAt: Date?
+    private var latestImageAt: Date = .distantPast
+    /// Auto-exposure needs a moment after the camera starts before frames look right.
+    private let exposureSettleTime: TimeInterval = 0.5
+    /// A few frames at the highest resolution: sharper per frame than a fast stream over Bluetooth.
+    private let snapshotConfig = StreamConfiguration(videoCodec: .hvc1, resolution: .high, frameRate: 7)
+
+    // Speech health
+    private var transcribeRequestedAt: Date?
+    private(set) var transcribingSince: Date?
+    private var speechStartFailures = 0
+
     // MARK: - Configuration
 
     func configure(frameInterval: TimeInterval = 1.0, jpegQuality: CGFloat = 0.5) {
-        self.frameInterval = frameInterval
         self.jpegQuality = jpegQuality
     }
 
@@ -111,7 +152,7 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
 
     // MARK: - Device monitoring
 
-    /// Watches which glasses (if any) are available. Runs independently of streaming,
+    /// Watches which glasses (if any) are available. Runs independently of the session,
     /// so Settings shows whether the toolkit can see the glasses at all.
     private func startDeviceMonitoring() {
         guard deviceMonitorTask == nil else { return }
@@ -123,12 +164,43 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
                 self.hasActiveDevice = deviceId != nil
                 self.glassesName = deviceId != nil ? "Ray-Ban Meta" : "No Device"
                 print("[RayBan] Active device: \(deviceId.map { "\($0)" } ?? "none")")
+                if let deviceId { self.startVoiceInvocations(on: deviceId) }
             }
+        }
+    }
+
+    // MARK: - Voice invocations ("Hey Meta, start <app name>")
+
+    /// Needs Voice Invocation enabled for this app in the Wearables Developer Center;
+    /// without it the stream just reports an error and nothing else changes.
+    private func startVoiceInvocations(on deviceId: DeviceIdentifier) {
+        do {
+            if invocations == nil {
+                let stream = try VoiceInvocationsStream(wearables: Wearables.shared)
+                stream.invocationsPublisher.listen { [weak self] invocation in
+                    guard let launch = invocation as? LaunchApp else { return }
+                    // Every invocation must be answered, or Meta AI keeps waiting.
+                    Task { _ = await launch.responseHandle.sendSuccess(actionOutput: nil) }
+                    Task { @MainActor in
+                        print("[RayBan] Voice invocation: Hey Meta, start app")
+                        self?.onVoiceInvocation?()
+                    }
+                }.store(in: invocationTokens)
+                stream.errorPublisher.listen { error in
+                    print("[RayBan] Voice invocations: \(error)")
+                }.store(in: invocationTokens)
+                invocations = stream
+            }
+            try invocations?.start(deviceIdentifier: deviceId)
+        } catch {
+            print("[RayBan] Voice invocations unavailable: \(error)")
         }
     }
 
     // MARK: - FrameSource Implementation
 
+    /// Starts the device session and readies the camera, touchpad and speech recognition.
+    /// Nothing streams until a snapshot or transcription is requested.
     func start() throws {
         guard !isRunning, startTask == nil, deviceSession == nil else { return }
 
@@ -193,15 +265,24 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
                 print("[RayBan] Session state: \(state.description)")
                 switch state {
                 case .started:
-                    if self.camera == nil {
-                        await self.startCamera(on: session, generation: gen)
+                    if !self.capabilitiesStarted {
+                        self.capabilitiesStarted = true
+                        await self.startCapabilities(on: session, generation: gen)
+                    } else if self.wasPaused {
+                        // Known issue: beta capabilities don't come back after a resume.
+                        self.wasPaused = false
+                        self.restoreBetaCapabilities(on: session)
                     }
+                case .paused:
+                    // A single tap on the touchpad pauses the session (device-reserved).
+                    self.wasPaused = true
+                    self.isTranscribing = false
                 case .stopped:
                     self.teardown()
                     if case .error = self.connectionStatus {} else {
                         self.connectionStatus = .disconnected
                     }
-                case .idle, .starting, .paused, .stopping:
+                case .idle, .starting, .stopping:
                     if !self.isRunning { self.connectionStatus = .connecting }
                 @unknown default:
                     break
@@ -218,53 +299,268 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
         }.store(in: sessionTokens)
     }
 
-    // MARK: - Camera
+    private func startCapabilities(on session: DeviceSession, generation gen: Int) async {
+        // Permissions open the Meta AI app the first time.
+        guard await ensurePermission(.camera) else {
+            connectionStatus = .error("Camera permission denied. Allow it for VisionClaude in the Meta AI app.")
+            return
+        }
+        let micGranted = wantsGlassesSpeech ? await ensurePermission(.microphone) : false
+        guard generation == gen, session.state == .started else { return }
 
-    private func startCamera(on session: DeviceSession, generation gen: Int) async {
-        // 3. Camera permission (opens Meta AI if it hasn't been granted yet).
+        addCameraIfNeeded(on: session, generation: gen)
+        addInputs(on: session)
+        if micGranted {
+            addSpeech(on: session)
+        } else {
+            speechUnavailable = true
+        }
+        observeDeviceState(session)
+
+        isRunning = true
+        connectionStatus = .connected
+        print("[RayBan] Ready (camera idle, inputs \(inputs != nil ? "on" : "off"), speech \(speech != nil ? "on" : "off"))")
+    }
+
+    private func restoreBetaCapabilities(on session: DeviceSession) {
+        addInputs(on: session)
+        if speech != nil {
+            speechTokens.clear()
+            try? session.removeSpeech()
+            speech = nil
+            addSpeech(on: session)
+        }
+    }
+
+    private func ensurePermission(_ permission: Permission) async -> Bool {
         do {
-            let status = try await Wearables.shared.checkPermissionStatus(.camera)
-            print("[RayBan] Camera permission: \(status)")
+            var status = try await Wearables.shared.checkPermissionStatus(permission)
             if status != .granted {
-                print("[RayBan] Requesting camera permission (opens Meta AI)...")
-                let result = try await Wearables.shared.requestPermission(.camera)
-                guard result == .granted else {
-                    connectionStatus = .error("Camera permission denied. Allow it for VisionClaude in the Meta AI app.")
-                    return
+                print("[RayBan] Requesting \(permission) permission (opens Meta AI)...")
+                status = try await Wearables.shared.requestPermission(permission)
+            }
+            print("[RayBan] \(permission) permission: \(status)")
+            return status == .granted
+        } catch {
+            print("[RayBan] \(permission) permission check failed: \(error)")
+            return false
+        }
+    }
+
+    // MARK: - Device state (battery, worn)
+
+    private func observeDeviceState(_ session: DeviceSession) {
+        deviceTokens.clear()
+        guard let device = session.device else { return }
+        device.addDeviceStateListener { [weak self] state in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.batteryLevel = state.batteryLevel
+                let worn = state.donState != .doffed
+                if worn, !self.isWorn, let session = self.deviceSession, session.state == .started {
+                    // Known issue: inputs stop after the glasses are taken off and put back on.
+                    self.addInputs(on: session)
+                }
+                if worn != self.isWorn { print("[RayBan] Glasses \(worn ? "worn" : "taken off")") }
+                self.isWorn = worn
+            }
+        }.store(in: deviceTokens)
+    }
+
+    // MARK: - Inputs (touchpad double-tap)
+
+    private func addInputs(on session: DeviceSession) {
+        removeInputs()
+        do {
+            // Touchpad only: leaves the capture button to take normal photos.
+            guard let newInputs = try session.addInputs(configuration: InputsConfiguration(sources: [.captouch])) else {
+                print("[RayBan] Inputs not added (session not started)")
+                return
+            }
+            inputs = newInputs
+            newInputs.statePublisher.listen { [weak self] state in
+                Task { @MainActor [weak self] in
+                    print("[RayBan] Inputs state: \(state.description)")
+                    self?.inputsActive = state == .active
+                }
+            }.store(in: inputTokens)
+            newInputs.errorPublisher.listen { [weak self] error in
+                Task { @MainActor [weak self] in
+                    print("[RayBan] Inputs error: \(error.description)")
+                    self?.inputsActive = false
+                }
+            }.store(in: inputTokens)
+
+            let events = newInputs.events
+            inputsTask = Task { @MainActor [weak self] in
+                for await event in events {
+                    // A double tap on the touchpad arrives as .select (single tap and
+                    // tap-and-hold are reserved by the glasses for pause/stop).
+                    if case .select(let source, _) = event, source == .captouch {
+                        print("[RayBan] Touchpad double-tap")
+                        self?.onDoubleTap?()
+                    }
                 }
             }
         } catch {
-            print("[RayBan] Permission error: \(error)")
-            connectionStatus = .error("Camera permission check failed: \(error)")
-            return
+            print("[RayBan] Inputs unavailable: \(error)")
         }
+    }
 
-        guard generation == gen, session.state == .started, camera == nil else { return }
+    private func removeInputs() {
+        inputsTask?.cancel()
+        inputsTask = nil
+        inputTokens.clear()
+        if inputs != nil { try? deviceSession?.removeInputs() }
+        inputs = nil
+        inputsActive = false
+    }
 
-        // 4. Add the camera and start streaming.
-        // Bluetooth Classic has far less bandwidth than Wi-Fi, so ask for medium/24fps.
-        // Claude only gets about one JPEG per second anyway.
-        // hvc1, not raw: the toolkit pauses a raw stream when the app is backgrounded
-        // (phone locked) and ends it with an error; an hvc1 stream keeps flowing.
-        let config = StreamConfiguration(
-            videoCodec: .hvc1,
-            resolution: .medium,
-            frameRate: 24
-        )
+    // MARK: - Speech recognition on the glasses
+
+    private func addSpeech(on session: DeviceSession) {
+        guard speech == nil else { return }
         do {
-            guard let newCamera = try session.addCamera(config: config) else {
-                connectionStatus = .error("Couldn't open the glasses camera. Try again.")
+            guard let newSpeech = try session.addSpeech() else {
+                speechUnavailable = true
+                return
+            }
+            speech = newSpeech
+            speechUnavailable = false
+            newSpeech.statePublisher.listen { [weak self] state in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.isTranscribing = state == .started
+                    if state == .started {
+                        self.speechStartFailures = 0
+                        if self.transcribingSince == nil { self.transcribingSince = Date() }
+                    } else if state == .stopped {
+                        self.transcribingSince = nil
+                    }
+                }
+            }.store(in: speechTokens)
+            newSpeech.transcriptionPublisher.listen { [weak self] result in
+                Task { @MainActor [weak self] in
+                    self?.onTranscription?(result.text, result.isFinal)
+                }
+            }.store(in: speechTokens)
+            newSpeech.errorPublisher.listen { [weak self] error in
+                Task { @MainActor [weak self] in
+                    print("[RayBan] Speech error: \(error.description)")
+                    if error == .unavailable { self?.speechUnavailable = true }
+                }
+            }.store(in: speechTokens)
+        } catch {
+            print("[RayBan] Speech unavailable: \(error)")
+            speechUnavailable = true
+        }
+    }
+
+    var canTranscribe: Bool {
+        speech != nil && !speechUnavailable && deviceSession?.state == .started
+    }
+
+    func startTranscribing() {
+        guard let speech, canTranscribe else { return }
+        if isTranscribing { speech.stop() } // restart: recognition silently stops after ~1 minute
+        transcribeRequestedAt = Date()
+        transcribingSince = nil
+        speech.start()
+    }
+
+    func stopTranscribing() {
+        transcribeRequestedAt = nil
+        transcribingSince = nil
+        guard let speech, isTranscribing || speech.state == .starting else { return }
+        speech.stop()
+    }
+
+    /// Called periodically: if recognition was requested but never started, count a failure;
+    /// after two, give up on glasses speech so the phone takes over.
+    func checkTranscriptionHealth() {
+        guard let requested = transcribeRequestedAt, !isTranscribing,
+              Date().timeIntervalSince(requested) > 4 else { return }
+        transcribeRequestedAt = nil
+        speechStartFailures += 1
+        print("[RayBan] Glasses speech didn't start (\(speechStartFailures)x)")
+        if speechStartFailures >= 2 {
+            print("[RayBan] Falling back to phone speech recognition")
+            speechUnavailable = true
+        }
+    }
+
+    // MARK: - Snapshots
+
+    private func addCameraIfNeeded(on session: DeviceSession, generation gen: Int) {
+        if let camera, camera.state == .started || camera.state == .starting { return }
+        camera = nil
+        do {
+            guard let newCamera = try session.addCamera(config: snapshotConfig) else {
+                print("[RayBan] Camera not added (session not started)")
                 return
             }
             camera = newCamera
             observeStream(newCamera.stream, generation: gen)
-            print("[RayBan] Starting camera stream...")
-            newCamera.stream.start()
         } catch {
             print("[RayBan] addCamera error: \(error)")
-            camera = nil
             connectionStatus = .error(describe(error))
         }
+    }
+
+    /// Starts the camera stream ahead of a snapshot (when a question begins), so the
+    /// picture is ready by the time the question ends.
+    func warmUpCamera() {
+        guard let session = deviceSession, session.state == .started else { return }
+        addCameraIfNeeded(on: session, generation: generation)
+        guard let camera, warmStartedAt == nil else { return }
+        warmStartedAt = Date()
+        firstFrameAt = nil
+        if camera.stream.state != .streaming && camera.stream.state != .starting {
+            print("[RayBan] Camera warming up")
+            camera.stream.start()
+        }
+        // Safety net: a warm-up nobody follows with a snapshot shouldn't keep the camera on.
+        coolDownTask?.cancel()
+        coolDownTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 20_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.coolDownCamera()
+        }
+    }
+
+    /// Turns the camera stream off. The camera itself stays ready for the next snapshot.
+    func coolDownCamera() {
+        coolDownTask?.cancel()
+        coolDownTask = nil
+        guard warmStartedAt != nil else { return }
+        warmStartedAt = nil
+        firstFrameAt = nil
+        camera?.stream.stop()
+        print("[RayBan] Camera off")
+    }
+
+    /// One JPEG from the glasses camera, or nil if none arrived in time.
+    func takeSnapshot() async -> Data? {
+        warmUpCamera()
+        guard warmStartedAt != nil else {
+            print("[RayBan] Snapshot unavailable (no session)")
+            return nil
+        }
+        let deadline = Date().addingTimeInterval(6)
+        while Date() < deadline {
+            if let first = firstFrameAt, Date().timeIntervalSince(first) >= exposureSettleTime,
+               latestImageAt > first, let image = latestImage {
+                let jpeg = image.jpegData(compressionQuality: jpegQuality)
+                latestFrame = jpeg
+                coolDownCamera()
+                print("[RayBan] Snapshot: \(jpeg?.count ?? 0) bytes")
+                return jpeg
+            }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        print("[RayBan] Snapshot timed out")
+        coolDownCamera()
+        return nil
     }
 
     private func observeStream(_ stream: MWDATCamera.Stream, generation gen: Int) {
@@ -272,23 +568,6 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
             Task { @MainActor [weak self] in
                 guard let self, self.generation == gen else { return }
                 print("[RayBan] Stream state: \(state)")
-                switch state {
-                case .streaming:
-                    self.isRunning = true
-                    self.connectionStatus = .connected
-                case .stopped:
-                    self.isRunning = false
-                    self.streamTokens.clear()
-                    self.camera?.stop()
-                    self.camera = nil
-                    if case .error = self.connectionStatus {} else {
-                        self.connectionStatus = .disconnected
-                    }
-                case .waitingForDevice, .starting, .stopping, .paused:
-                    self.connectionStatus = .connecting
-                @unknown default:
-                    break
-                }
             }
         }.store(in: streamTokens)
 
@@ -297,20 +576,11 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
             guard let uiImage = decoder.decode(videoFrame.sampleBuffer) else { return }
             Task { @MainActor [weak self] in
                 guard let self, self.generation == gen else { return }
-
-                // Always update preview
-                self.latestImage = uiImage
-                self.frameCount += 1
-
-                // Throttle JPEG for Claude
                 let now = Date()
-                if now.timeIntervalSince(self.lastCaptureTime) >= self.frameInterval {
-                    self.lastCaptureTime = now
-                    if let jpegData = uiImage.jpegData(compressionQuality: self.jpegQuality) {
-                        self.latestFrame = jpegData
-                        print("[RayBan] Captured JPEG frame (\(jpegData.count) bytes)")
-                    }
-                }
+                if self.firstFrameAt == nil { self.firstFrameAt = now }
+                self.latestImage = uiImage
+                self.latestImageAt = now
+                self.frameCount += 1
             }
         }.store(in: streamTokens)
 
@@ -318,7 +588,11 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
             Task { @MainActor [weak self] in
                 guard let self, self.generation == gen else { return }
                 print("[RayBan] Stream error: \(error)")
-                self.connectionStatus = .error(self.describe(error))
+                // A failed stream can leave the camera stopped; the next warm-up re-adds it.
+                if let camera = self.camera, camera.state == .stopped || camera.state == .stopping {
+                    self.streamTokens.clear()
+                    self.camera = nil
+                }
             }
         }.store(in: streamTokens)
     }
@@ -335,15 +609,27 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
         connectionStatus = .disconnected
     }
 
-    /// Drops session/stream references and listeners. Device monitoring keeps running.
+    /// Drops session references and listeners. Device monitoring and voice invocations keep running.
     private func teardown() {
+        coolDownTask?.cancel()
+        coolDownTask = nil
+        removeInputs()
+        speechTokens.clear()
         streamTokens.clear()
         sessionTokens.clear()
+        deviceTokens.clear()
+        speech = nil
         camera = nil
         deviceSession = nil
+        capabilitiesStarted = false
+        wasPaused = false
+        warmStartedAt = nil
+        firstFrameAt = nil
+        isTranscribing = false
+        transcribeRequestedAt = nil
+        transcribingSince = nil
         isRunning = false
         latestFrame = nil
-        latestImage = nil
     }
 
     func consumeFrame() -> Data? {
@@ -352,6 +638,9 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
 
     func cleanup() {
         stop()
+        invocations?.stop()
+        invocations = nil
+        invocationTokens.clear()
         registrationTask?.cancel()
         registrationTask = nil
         deviceMonitorTask?.cancel()
