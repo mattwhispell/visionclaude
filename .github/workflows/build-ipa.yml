@@ -3,6 +3,10 @@
 name: Build unsigned IPA
 
 on:
+  # Every push to an overnight/* branch is compiled, so an agent without a Mac can check its work.
+  # Those builds use a placeholder Team ID: install IPAs only from a manual run.
+  push:
+    branches: ["overnight/**"]
   workflow_dispatch:
     inputs:
       team_id:
@@ -39,10 +43,11 @@ jobs:
       - name: Build (no code signing)
         working-directory: ClaudeVision/ios
         env:
-          TEAM_ID: ${{ inputs.team_id }}
+          TEAM_ID: ${{ inputs.team_id || 'PUSHBUILD0' }}
           META_APP_ID: ${{ inputs.meta_app_id }}
           CLIENT_TOKEN: ${{ inputs.client_token }}
         run: |
+          set -o pipefail
           xcodebuild build \
             -project ClaudeVision.xcodeproj \
             -scheme ClaudeVision \
@@ -53,7 +58,16 @@ jobs:
             DEVELOPMENT_TEAM="$TEAM_ID" \
             META_APP_ID="${META_APP_ID:-0}" \
             CLIENT_TOKEN="$CLIENT_TOKEN" \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""             2>&1 | tee build.log
+
+      - name: Report compile errors
+        if: failure()
+        working-directory: ClaudeVision/ios
+        # Annotations can be read through the public API without logging in.
+        run: |
+          grep -E "error:" build.log | sort -u | head -40 | while IFS= read -r line; do
+            echo "::error::${line#*/ClaudeVision/ios/}"
+          done || true
 
       - name: Package .ipa
         working-directory: ClaudeVision/ios

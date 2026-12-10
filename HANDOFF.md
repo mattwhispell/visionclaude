@@ -1,5 +1,9 @@
 # Handoff: VisionClaude state as of 2026-12-09
 
+> **Newer (2026-12-10): read `OVERNIGHT_HANDOFF.md` first.** It covers today's changes (battery
+> redesign, settings backup) and the overnight task list (multiple hosts, polish). This file is
+> background.
+
 For a Claude Code agent picking this up on the user's laptop. The user will say something like "read HANDOFF.md, I want to fix some small things."
 
 ## Where things stand
