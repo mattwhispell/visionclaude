@@ -23,7 +23,9 @@ class SessionViewModel: ObservableObject {
 
     @Published var config: ClaudeConfig {
         didSet {
-            bridge.updateConfig(config)
+            if config.hosts != oldValue.hosts || config.defaultHostId != oldValue.defaultHostId {
+                hostManager.setHosts(config.hosts, defaultId: config.defaultHostId)
+            }
             speechManager.configureElevenLabs(
                 apiKey: config.elevenLabsAPIKey,
                 voiceId: config.elevenLabsVoiceId
@@ -50,17 +52,34 @@ class SessionViewModel: ObservableObject {
     @Published var codeToastMessage: String?
     @Published var codeToastDetectedCode: DetectedCode?
 
-    let bridge: ClaudeBridge
+    // Hosts (computers running the channel)
+    @Published private(set) var connectedHostIds: Set<UUID> = []
+    @Published private(set) var currentHostId: UUID?
+
+    let hostManager = HostManager()
     let speechManager = SpeechManager()
     let cameraManager = CameraManager()
     let rayBanManager = RayBanManager()
     private var cancellables = Set<AnyCancellable>()
 
+    /// The last question sent, for "no, the PC" (send it again to another host).
+    private var lastQuestion: (text: String, image: Data?, source: String)?
+    /// Which host got the last question, and when (follow-ups go to the same host).
+    private var lastQuestionHostId: UUID?
+    private var lastQuestionAt: Date?
+    /// The host that answered last: a reply from a different one is announced by name.
+    private var lastAnsweringHostId: UUID?
+    /// The host we're waiting on for an answer.
+    private var pendingHostId: UUID?
+    private var waitTimeoutTask: Task<Void, Never>?
+
+    var hasMultipleHosts: Bool { config.hosts.count > 1 }
+
     init(config: ClaudeConfig = ClaudeConfig.load()) {
         self.config = config
-        self.bridge = ClaudeBridge(config: config)
+        hostManager.setHosts(config.hosts, defaultId: config.defaultHostId)
         setupBindings()
-        setupBridgeCallbacks()
+        setupHostCallbacks()
         setupCodeDetection()
         setupGlassesTriggers()
         rayBanManager.wantsGlassesSpeech = config.glassesSpeechEnabled
@@ -85,63 +104,100 @@ class SessionViewModel: ObservableObject {
             }
             .store(in: &cancellables)
 
-        // Forward bridge connection state
-        bridge.$isConnected
+        // Forward host connection state
+        hostManager.$connectedIds
             .receive(on: RunLoop.main)
-            .assign(to: &$isConnected)
+            .sink { [weak self] ids in
+                self?.connectedHostIds = ids
+                self?.isConnected = !ids.isEmpty
+            }
+            .store(in: &cancellables)
 
-        bridge.$mode
+        hostManager.$currentHostId
             .receive(on: RunLoop.main)
-            .assign(to: &$connectionMode)
+            .assign(to: &$currentHostId)
     }
 
-    // MARK: - Bridge Callbacks
+    // MARK: - Host Callbacks
 
-    private func setupBridgeCallbacks() {
-        // When Claude replies via the channel
-        bridge.onReply = { [weak self] text, audioUrl in
+    private func setupHostCallbacks() {
+        hostManager.onReply = { [weak self] host, text, audioUrl in
+            Task { @MainActor [weak self] in self?.handleReply(from: host, text: text, audioUrl: audioUrl) }
+        }
+
+        hostManager.onFirstConnection = { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-
-                self.transcript.append(TranscriptMessage(role: .assistant, text: text))
-                self.isProcessing = false
-
-                if let audioUrl, let url = URL(string: audioUrl) {
-                    // Play TTS audio from channel server
-                    self.state = .speaking
-                    self.speechManager.playRemoteAudio(url: url) { [weak self] in
-                        Task { @MainActor in self?.replyFinished() }
-                    }
-                } else {
-                    // Fallback to local TTS
-                    self.state = .speaking
-                    // With glasses speech recognition the phone mic isn't needed, so play
-                    // through high-quality Bluetooth audio instead of the headset (HFP) link.
-                    self.speechManager.preferHighQualityOutput = self.usesGlassesSpeech
-                    self.speechManager.speak(text)
-                    self.observeSpeechCompletion()
-                }
+                if self.state == .disconnected { self.state = .idle }
+                self.errorMessage = nil
+                // Phone speech recognition configures the mic itself when it starts;
+                // opening the glasses' headset mic link early only costs battery.
+                self.startActiveFrameSource()
             }
         }
 
-        bridge.onStatus = { [weak self] status in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                if status == "connected" {
-                    self.state = .idle
-                    self.errorMessage = nil
-                    // Phone speech recognition configures the mic itself when it starts;
-                    // opening the glasses' headset mic link early only costs battery.
-                    self.startActiveFrameSource()
-                }
-            }
-        }
-
-        bridge.onDisconnect = { [weak self] in
+        hostManager.onAllDisconnected = { [weak self] in
             Task { @MainActor in
                 self?.state = .disconnected
             }
         }
+    }
+
+    /// The host picked for unlabelled questions (tap the host chip, or say "switch to …").
+    func selectHost(_ id: UUID) {
+        hostManager.currentHostId = id
+    }
+
+    var currentHost: HostConfig? { config.host(id: currentHostId) ?? config.defaultHost }
+
+    private func handleReply(from host: HostConfig, text: String, audioUrl: String?) {
+        let multi = hasMultipleHosts
+        transcript.append(TranscriptMessage(role: .assistant, text: text, hostName: multi ? host.name : nil))
+        // A reply from another host (a long job finishing) doesn't answer the pending question.
+        if pendingHostId == nil || pendingHostId == host.id {
+            isProcessing = false
+            pendingHostId = nil
+            waitTimeoutTask?.cancel()
+        }
+        // Say which computer is talking when it isn't the one you'd expect.
+        let expected = lastAnsweringHostId ?? hostManager.currentHostId
+        let announce = multi && expected != host.id
+        lastAnsweringHostId = host.id
+        Task { await hostManager.refreshContext(host.id) }
+
+        if isListeningNow { stopListening() }
+        state = .speaking
+        if let audioUrl, let url = URL(string: audioUrl) {
+            // Server-made (ElevenLabs) audio: a per-host tone stands in for the spoken name.
+            if announce { playHostTone(for: host) }
+            speechManager.playRemoteAudio(url: url) { [weak self] in
+                Task { @MainActor in self?.replyFinished() }
+            }
+        } else {
+            // With glasses speech recognition the phone mic isn't needed, so play
+            // through high-quality Bluetooth audio instead of the headset (HFP) link.
+            speechManager.preferHighQualityOutput = usesGlassesSpeech
+            speechManager.speak(announce ? "\(host.spokenName): \(text)" : text)
+            observeSpeechCompletion()
+        }
+    }
+
+    /// A short system sound per host, so you can tell computers apart without words.
+    private func playHostTone(for host: HostConfig) {
+        let tones: [SystemSoundID] = [1057, 1103, 1104, 1105, 1052]
+        let index = config.hosts.firstIndex(where: { $0.id == host.id }) ?? 0
+        AudioServicesPlaySystemSound(tones[index % tones.count])
+    }
+
+    /// Says a short notice from the app ("Switched to Laptop"), unless an answer is pending.
+    private func speakNotice(_ text: String) {
+        transcript.append(TranscriptMessage(role: .system, text: text))
+        guard !isProcessing, state != .thinking else { return }
+        if isListeningNow { stopListening() }
+        state = .speaking
+        speechManager.preferHighQualityOutput = usesGlassesSpeech
+        speechManager.speak(text)
+        observeSpeechCompletion()
     }
 
     // MARK: - QR/Barcode Detection
@@ -194,21 +250,15 @@ class SessionViewModel: ObservableObject {
 
     // MARK: - Connection
 
+    /// Connects to every host at once (WebSocket → each computer's Claude Code session).
     func connect() async {
         errorMessage = nil
+        hostManager.setHosts(config.hosts, defaultId: config.defaultHostId)
+        hostManager.connectAll()
 
-        // Try channel mode first (WebSocket -> Claude Code session)
-        bridge.mode = .channel
-        bridge.connectWebSocket()
-
-        // Also check health endpoint for status
-        do {
-            let health = try await bridge.checkHealth()
-            if health.status == "ok" {
-                print("[Session] Channel server health OK")
-            }
-        } catch {
-            print("[Session] Health check failed (channel may still connect via WS): \(error.localizedDescription)")
+        // Start on the default host, or the first one that's online.
+        if let note = await hostManager.chooseCurrentHost(defaultId: config.defaultHostId), hasMultipleHosts {
+            speakNotice(note)
         }
     }
 
@@ -219,7 +269,10 @@ class SessionViewModel: ObservableObject {
         speechManager.stopSpeaking()
         cameraManager.stop()
         rayBanManager.stop()
-        bridge.disconnect()
+        hostManager.disconnectAll()
+        isProcessing = false
+        pendingHostId = nil
+        waitTimeoutTask?.cancel()
         frameSourceStatus = .disconnected
         state = .disconnected
     }
@@ -558,65 +611,139 @@ class SessionViewModel: ObservableObject {
 
     private func handleUserSpeech(_ text: String) async {
         guard !isProcessing else { return }
-        isProcessing = true
-        stopListening() // typed messages can arrive while the mic is on
 
-        transcript.append(TranscriptMessage(role: .user, text: text))
-        currentTranscription = ""
-        state = .thinking
-        errorMessage = nil
-
-        // Prepend mode system prompt as context
-        let modeContext = modeManager.activeMode.systemPrompt
-        let fullText = "[Mode: \(modeManager.activeMode.name)] \(modeContext)\n\nUser: \(text)"
-
-        // Grab latest frame
-        var image: Data?
-        let source: String
-        switch activeFrameSource {
-        case .iPhone:
-            image = cameraManager.consumeFrame()
-            source = "iphone"
-        case .rayBan:
-            // The camera is off between questions; this grabs one fresh frame.
-            image = await rayBanManager.takeSnapshot()
-            source = "rayban"
+        // Host commands ("switch to the laptop", "on the PC, …", "no, the PC") never reach Claude.
+        if let command = HostRouting.parseCommand(text, hosts: config.hosts) {
+            await handleHostCommand(command)
+            return
         }
 
-        if bridge.mode == .channel {
-            // Channel mode: send via WebSocket or HTTP upload
-            if let imageData = image, imageData.count > 100_000 {
-                // Large images: use HTTP multipart (avoids base64 bloat)
-                do {
-                    try await bridge.uploadImage(text: fullText, image: imageData, source: source)
-                } catch {
-                    print("[Session] Upload error, falling back to WS: \(error)")
-                    bridge.sendMessage(text: fullText, image: imageData, source: source)
-                }
-            } else {
-                // Small images or text-only: send via WebSocket
-                bridge.sendMessage(text: fullText, image: image, source: source)
-            }
-            print("[Session] Sent to channel: \"\(text)\" with \(image != nil ? "image" : "no image") [mode: \(modeManager.activeMode.name)]")
-            // Reply comes back via onReply callback — don't set isProcessing = false here
+        let decision = HostRouting.route(
+            question: text,
+            hosts: config.hosts,
+            online: hostManager.connectedIds,
+            contexts: hostManager.contexts,
+            lastHostId: lastQuestionHostId,
+            lastAskedAt: lastQuestionAt,
+            currentHostId: hostManager.currentHostId,
+            defaultHostId: config.defaultHostId
+        )
+        guard let decision, let host = config.host(id: decision.hostId) else {
+            errorMessage = "Add a computer in Settings → Hosts first."
+            return
+        }
+        if decision.reason == .context {
+            print("[Session] Routed to \(host.name) by recent activity (\(decision.projectPath ?? "no project"))")
+        }
+        await send(text, to: host, projectPath: decision.projectPath)
+    }
 
-        } else {
-            // Gateway mode: REST fallback
-            do {
-                let response = try await bridge.chatREST(text: fullText, images: image.map { [$0] } ?? [])
-                transcript.append(TranscriptMessage(
-                    role: .assistant,
-                    text: response.text,
-                    toolCalls: response.tool_calls
-                ))
-                state = .speaking
-                speechManager.speak(response.text)
-                observeSpeechCompletion()
-            } catch {
-                errorMessage = error.localizedDescription
-                state = .idle
+    private func handleHostCommand(_ command: HostCommand) async {
+        stopListening()
+        currentTranscription = ""
+        switch command {
+        case .switchTo(let id):
+            guard let host = config.host(id: id) else { return }
+            hostManager.currentHostId = id
+            lastQuestionHostId = nil // the next question shouldn't follow the old host
+            lastAnsweringHostId = id
+            let online = hostManager.isConnected(id)
+            speakNotice(online ? "Switched to \(host.spokenName)." : "Switched to \(host.spokenName), but it's offline right now.")
+        case .ask(let id, let question):
+            guard let host = config.host(id: id) else { return }
+            await send(question, to: host, projectPath: nil)
+        case .resendLast(let id):
+            guard let host = config.host(id: id) else { return }
+            guard let last = lastQuestion else {
+                speakNotice("There's no question to send to \(host.spokenName) yet.")
+                return
             }
+            await send(last.text, to: host, projectPath: nil, reuse: (last.image, last.source))
+        }
+    }
+
+    /// Sends one question (with a fresh snapshot, or the given one) to one host.
+    private func send(_ text: String, to host: HostConfig, projectPath: String?,
+                      reuse: (image: Data?, source: String)? = nil) async {
+        guard !isProcessing else { return }
+        guard let bridge = hostManager.bridge(for: host.id) else { return }
+        isProcessing = true
+        stopListening() // typed messages can arrive while the mic is on
+        currentTranscription = ""
+        errorMessage = nil
+
+        guard hostManager.isConnected(host.id) else {
             isProcessing = false
+            bridge.reconnectIfNeeded()
+            transcript.append(TranscriptMessage(role: .user, text: text, hostName: host.name))
+            speakNotice("\(host.spokenName) is offline. Is its VisionClaude window open?")
+            return
+        }
+        state = .thinking
+
+        // Grab a frame
+        var image: Data?
+        let source: String
+        if let reuse {
+            image = reuse.image
+            source = reuse.source
+        } else {
+            switch activeFrameSource {
+            case .iPhone:
+                image = cameraManager.consumeFrame()
+                source = "iphone"
+            case .rayBan:
+                // The camera is off between questions; this grabs one fresh frame.
+                image = await rayBanManager.takeSnapshot()
+                source = "rayban"
+            }
+        }
+
+        let thumbnail = image.flatMap { ImageScaling.jpeg($0, maxDimension: 160, quality: 0.6) }
+        transcript.append(TranscriptMessage(role: .user, text: text,
+                                            hostName: hasMultipleHosts ? host.name : nil, thumbnail: thumbnail))
+
+        // Prepend mode system prompt as context, and the project folder when routing found one.
+        let modeContext = modeManager.activeMode.systemPrompt
+        let projectLine = projectPath.map { "[Context: working in \($0)]\n" } ?? ""
+        let fullText = "\(projectLine)[Mode: \(modeManager.activeMode.name)] \(modeContext)\n\nUser: \(text)"
+
+        if let imageData = image, imageData.count > 100_000 {
+            // Large images: use HTTP multipart (avoids base64 bloat)
+            do {
+                try await bridge.uploadImage(text: fullText, image: imageData, source: source)
+            } catch {
+                print("[Session] Upload error, falling back to WS: \(error)")
+                bridge.sendMessage(text: fullText, image: imageData, source: source)
+            }
+        } else {
+            // Small images or text-only: send via WebSocket
+            bridge.sendMessage(text: fullText, image: image, source: source)
+        }
+        print("[Session] Sent to \(host.name): \"\(text)\" with \(image != nil ? "image" : "no image") [mode: \(modeManager.activeMode.name)]")
+
+        lastQuestion = (text, image, source)
+        lastQuestionHostId = host.id
+        lastQuestionAt = Date()
+        pendingHostId = host.id
+        startWaitTimeout(for: host)
+        // Reply comes back via onReply — isProcessing stays true until then.
+    }
+
+    /// Long jobs: after a while stop blocking new questions. The answer is still read out
+    /// whenever it arrives.
+    private func startWaitTimeout(for host: HostConfig) {
+        waitTimeoutTask?.cancel()
+        waitTimeoutTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 90_000_000_000)
+            guard let self, !Task.isCancelled, self.isProcessing, self.pendingHostId == host.id else { return }
+            self.isProcessing = false
+            self.pendingHostId = nil
+            if self.state == .thinking { self.state = .idle }
+            self.transcript.append(TranscriptMessage(
+                role: .system,
+                text: "\(host.name) is still working. Its answer will be read out when it arrives."
+            ))
         }
     }
 
@@ -643,7 +770,9 @@ class SessionViewModel: ObservableObject {
 
     func resetConversation() async {
         transcript.removeAll()
-        bridge.resetConversation()
+        lastQuestion = nil
+        lastQuestionHostId = nil
+        lastQuestionAt = nil
         errorMessage = nil
     }
 }

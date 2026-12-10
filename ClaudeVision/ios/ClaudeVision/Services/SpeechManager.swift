@@ -318,7 +318,19 @@ class SpeechManager: NSObject, ObservableObject {
     /// when the phone mic isn't in use (speech is recognized on the glasses).
     var preferHighQualityOutput = false
 
+    /// Bumped by every speak/stop, so a finish or cancel from an older utterance can't mark a
+    /// newer one as done (which made the app start listening over a reply).
+    private var speechGeneration = 0
+    private var currentAppleUtterance: AVSpeechUtterance?
+
+    private func finishedSpeaking(generation: Int) {
+        guard generation == speechGeneration else { return }
+        isSpeaking = false
+        onSpeechFinished?()
+    }
+
     func speak(_ text: String) {
+        speechGeneration += 1
         isSpeaking = true
         if preferHighQualityOutput && !isListening {
             let session = AVAudioSession.sharedInstance()
@@ -334,6 +346,8 @@ class SpeechManager: NSObject, ObservableObject {
     }
 
     func stopSpeaking() {
+        speechGeneration += 1
+        currentAppleUtterance = nil
         AudioDataPlayer.shared.stop()
         appleSynthesizer.stopSpeaking(at: .immediate)
         isSpeaking = false
@@ -341,50 +355,55 @@ class SpeechManager: NSObject, ObservableObject {
 
     /// Play TTS audio from a remote URL (used in channel mode where server generates TTS)
     func playRemoteAudio(url: URL, completion: @escaping () -> Void) {
+        speechGeneration += 1
+        let generation = speechGeneration
         isSpeaking = true
         Task {
             do {
                 let (data, response) = try await URLSession.shared.data(from: url)
                 guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
                     print("[Speech] Remote audio fetch failed")
-                    await MainActor.run { self.isSpeaking = false }
+                    self.finishedSpeaking(generation: generation)
                     completion()
                     return
                 }
+                guard generation == self.speechGeneration else { return } // stopped meanwhile
                 print("[Speech] Playing remote audio: \(data.count) bytes from \(url.lastPathComponent)")
                 AudioDataPlayer.shared.play(data: data) { [weak self] in
                     Task { @MainActor in
-                        self?.isSpeaking = false
+                        self?.finishedSpeaking(generation: generation)
                         print("[Speech] Remote audio playback finished")
                     }
                     completion()
                 }
             } catch {
                 print("[Speech] Remote audio error: \(error)")
-                await MainActor.run { self.isSpeaking = false }
+                self.finishedSpeaking(generation: generation)
                 completion()
             }
         }
     }
 
     private func speakWithElevenLabs(_ client: ElevenLabsTTSClient, text: String) {
+        let generation = speechGeneration
         Task {
             do {
                 let voiceName = ElevenLabsVoice.voice(for: elevenLabsVoiceId).name
                 print("[Speech] ElevenLabs: synthesizing (voice: \(voiceName))...")
                 let audioData = try await client.synthesize(text: text, voiceId: elevenLabsVoiceId)
+                guard generation == self.speechGeneration else { return } // stopped meanwhile
                 print("[Speech] ElevenLabs: received \(audioData.count) bytes, playing...")
 
                 AudioDataPlayer.shared.play(data: audioData) { [weak self] in
                     Task { @MainActor in
-                        self?.isSpeaking = false
-                        self?.onSpeechFinished?()
+                        self?.finishedSpeaking(generation: generation)
                         print("[Speech] ElevenLabs playback finished")
                     }
                 }
             } catch {
                 print("[Speech] ElevenLabs error: \(error.localizedDescription)")
                 print("[Speech] Falling back to Apple TTS...")
+                guard generation == self.speechGeneration else { return }
                 speakWithApple(text)
             }
         }
@@ -401,6 +420,7 @@ class SpeechManager: NSObject, ObservableObject {
             utterance.voice = premiumVoice
         }
 
+        currentAppleUtterance = utterance
         appleSynthesizer.speak(utterance)
     }
 
@@ -413,13 +433,16 @@ class SpeechManager: NSObject, ObservableObject {
 
 extension SpeechManager: AVSpeechSynthesizerDelegate {
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        let id = ObjectIdentifier(utterance)
         Task { @MainActor in
-            self.isSpeaking = false
-            self.onSpeechFinished?()
+            // Only the latest utterance ends speech; earlier ones were queued notices.
+            guard let current = self.currentAppleUtterance, ObjectIdentifier(current) == id else { return }
+            self.currentAppleUtterance = nil
+            self.finishedSpeaking(generation: self.speechGeneration)
         }
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
-        Task { @MainActor in self.isSpeaking = false }
+        // stopSpeaking() already updated the state; a cancel never ends a newer utterance.
     }
 }

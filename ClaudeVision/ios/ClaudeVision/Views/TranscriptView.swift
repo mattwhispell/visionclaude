@@ -33,16 +33,46 @@ struct MessageBubble: View {
 
     private var isUser: Bool { message.role == .user }
 
+    private var roleLabel: String {
+        switch (message.role, message.hostName) {
+        case (.user, let host?): return "You → \(host)"
+        case (.user, nil): return "You"
+        case (_, let host?): return "Claude · \(host)"
+        default: return "Claude"
+        }
+    }
+
     var body: some View {
+        if message.role == .system {
+            Text(message.text)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundColor(.white.opacity(0.6))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 2)
+        } else {
+            bubble
+        }
+    }
+
+    private var bubble: some View {
         HStack(alignment: .bottom, spacing: 6) {
             if isUser { Spacer(minLength: 60) }
 
             VStack(alignment: isUser ? .trailing : .leading, spacing: 4) {
                 // Role label
-                Text(isUser ? "You" : "Claude")
+                Text(roleLabel)
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundColor(isUser ? .blue : .orange)
                     .textCase(.uppercase)
+
+                // Snapshot sent with the question
+                if let thumbnail = message.thumbnail, let image = UIImage(data: thumbnail) {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 72, height: 54)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
 
                 // Message text
                 Text(message.text)

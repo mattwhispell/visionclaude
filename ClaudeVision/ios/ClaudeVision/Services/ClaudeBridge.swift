@@ -1,11 +1,11 @@
 import Foundation
 import AVFoundation
 
-/// Bridges the iOS app to either:
+/// Bridges the iOS app to one host (a computer running the VisionClaude channel):
 /// - Channel mode (WebSocket → Claude Code session, uses ALL your MCP tools + skills)
 /// - Gateway mode (REST → standalone gateway server, uses Claude API)
 ///
-/// Channel mode is the default and preferred mode.
+/// Channel mode is the default and preferred mode. `HostManager` keeps one bridge per host.
 class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
     @Published var isConnected: Bool = false
     @Published var mode: ConnectionMode = .channel
@@ -23,21 +23,38 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
 
     private var webSocket: URLSessionWebSocketTask?
     private var urlSession: URLSession?
-    private var config: ClaudeConfig
+    private(set) var host: HostConfig
     private var conversationId: String?
     private var reconnectAttempts = 0
     private let maxReconnectAttempts = 5
-    private var isManualDisconnect = false
+    private var isManualDisconnect = true
     private var reconnectPending = false
     private var pingTimer: Timer?
 
-    init(config: ClaudeConfig) {
-        self.config = config
+    init(host: HostConfig) {
+        self.host = host
         super.init()
     }
 
-    func updateConfig(_ config: ClaudeConfig) {
-        self.config = config
+    /// Takes new settings for this host. Returns true if the address or token changed,
+    /// in which case an open socket should be reopened.
+    @discardableResult
+    func updateHost(_ host: HostConfig) -> Bool {
+        let changed = host.host != self.host.host || host.port != self.host.port || host.token != self.host.token
+        self.host = host
+        return changed
+    }
+
+    /// True between `connectWebSocket()` and `disconnect()`.
+    var wantsConnection: Bool { !isManualDisconnect }
+
+    /// Reconnects a socket that gave up (or never got through), e.g. after the network changed.
+    func reconnectIfNeeded(force: Bool = false) {
+        guard !isManualDisconnect else { return }
+        if force || !isConnected {
+            reconnectAttempts = 0
+            openSocket()
+        }
     }
 
     // MARK: - Channel Mode (WebSocket)
@@ -54,16 +71,11 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
         reconnectPending = false
         closeSocket()
 
-        let wsURL = config.wsURL
-        print("[Bridge] Connecting WebSocket to \(wsURL)")
+        print("[Bridge] Connecting WebSocket to \(host.name) at \(host.host):\(host.port)")
 
         let session = URLSession(configuration: .default, delegate: self, delegateQueue: .main)
         self.urlSession = session
-        var request = URLRequest(url: wsURL)
-        if !config.channelToken.isEmpty {
-            request.setValue("Bearer \(config.channelToken)", forHTTPHeaderField: "Authorization")
-        }
-        let task = session.webSocketTask(with: request)
+        let task = session.webSocketTask(with: host.authorizedRequest(host.wsURL))
         self.webSocket = task
         task.resume()
         receiveMessage(on: task)
@@ -78,6 +90,7 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
 
     func disconnect() {
         isManualDisconnect = true
+        reconnectPending = false
         pingTimer?.invalidate()
         pingTimer = nil
         closeSocket()
@@ -104,13 +117,19 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
                 }
                 self.receiveMessage(on: task) // Keep listening on this socket
             case .failure(let error):
-                print("[Bridge] WebSocket receive error: \(error)")
+                print("[Bridge] \(self.host.name) receive error: \(error.localizedDescription)")
                 DispatchQueue.main.async {
-                    self.isConnected = false
+                    self.setDisconnected()
                     self.attemptReconnect()
                 }
             }
         }
+    }
+
+    private func setDisconnected() {
+        guard isConnected else { return }
+        isConnected = false
+        onDisconnect?()
     }
 
     private func handleWebSocketMessage(_ text: String) {
@@ -123,7 +142,7 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
             switch type {
             case "status":
                 let status = json["status"] as? String ?? ""
-                print("[Bridge] Status: \(status)")
+                print("[Bridge] \(self.host.name) status: \(status)")
                 if status == "connected" {
                     self.isConnected = true
                     self.reconnectAttempts = 0
@@ -133,14 +152,8 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
 
             case "reply":
                 let replyText = json["text"] as? String ?? ""
-                let audioUrl = json["audio_url"] as? String
-                let fullAudioUrl: String?
-                if let audioPath = audioUrl {
-                    fullAudioUrl = "http://\(self.config.gatewayHost):\(self.config.gatewayPort)\(audioPath)"
-                } else {
-                    fullAudioUrl = nil
-                }
-                print("[Bridge] Reply: \(replyText.prefix(80))...")
+                let fullAudioUrl = (json["audio_url"] as? String).flatMap { self.host.fileURL($0)?.absoluteString }
+                print("[Bridge] \(self.host.name) reply: \(replyText.prefix(80))...")
                 self.onReply?(replyText, fullAudioUrl)
 
             case "thinking":
@@ -182,17 +195,13 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
             }
         }
 
-        print("[Bridge] Sent: \"\(text.prefix(60))\" source=\(source) image=\(image != nil)")
+        print("[Bridge] Sent to \(host.name): \"\(text.prefix(60))\" source=\(source) image=\(image != nil)")
     }
 
     /// Upload image via HTTP multipart (for large images, avoids base64 bloat over WS)
     func uploadImage(text: String, image: Data, source: String = "iphone") async throws {
-        let url = URL(string: "http://\(config.gatewayHost):\(config.gatewayPort)/upload")!
-        var request = URLRequest(url: url)
+        var request = host.authorizedRequest(host.uploadURL, timeout: 30)
         request.httpMethod = "POST"
-        if !config.channelToken.isEmpty {
-            request.setValue("Bearer \(config.channelToken)", forHTTPHeaderField: "Authorization")
-        }
 
         let boundary = "VisionClaude-\(UUID().uuidString)"
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
@@ -220,7 +229,7 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
         guard let http = response as? HTTPURLResponse, http.statusCode == 204 else {
             throw ClaudeBridgeError.serverError(statusCode: (response as? HTTPURLResponse)?.statusCode ?? 0, message: "Upload failed")
         }
-        print("[Bridge] Uploaded \(source) image (\(image.count / 1024)KB)")
+        print("[Bridge] Uploaded \(source) image to \(host.name) (\(image.count / 1024)KB)")
     }
 
     // MARK: - Gateway Mode (REST fallback)
@@ -229,7 +238,7 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
         let base64Images = images.map { $0.base64EncodedString() }
         let request = ChatRequest(text: text, images: base64Images, conversation_id: conversationId)
 
-        var urlRequest = URLRequest(url: config.chatURL)
+        var urlRequest = URLRequest(url: host.chatURL)
         urlRequest.httpMethod = "POST"
         urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
         urlRequest.timeoutInterval = 60
@@ -247,9 +256,22 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
     }
 
     func checkHealth() async throws -> HealthResponse {
-        let url = config.healthURL
-        let (data, _) = try await URLSession.shared.data(from: url)
+        try await Self.checkHealth(of: host)
+    }
+
+    /// GET /health with a short timeout (no token needed).
+    static func checkHealth(of host: HostConfig, timeout: TimeInterval = 4) async throws -> HealthResponse {
+        let request = URLRequest(url: host.healthURL, timeoutInterval: timeout)
+        let (data, _) = try await URLSession.shared.data(for: request)
         return try JSONDecoder().decode(HealthResponse.self, from: data)
+    }
+
+    /// GET /context: what this host's Claude sessions have been working on (nil if unavailable).
+    func fetchContext() async -> HostContext? {
+        let request = host.authorizedRequest(host.contextURL, timeout: 4)
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        return try? JSONDecoder().decode(HostContext.self, from: data)
     }
 
     // MARK: - Reconnection
@@ -258,13 +280,13 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
         // A dropped socket reports both a receive failure and a close; reconnect only once.
         guard !reconnectPending else { return }
         guard !isManualDisconnect, reconnectAttempts < maxReconnectAttempts else {
-            print("[Bridge] Giving up reconnection after \(reconnectAttempts) attempts")
+            print("[Bridge] \(host.name): giving up reconnection after \(reconnectAttempts) attempts")
             return
         }
         reconnectPending = true
         reconnectAttempts += 1
         let delay = min(Double(reconnectAttempts) * 2.0, 10.0)
-        print("[Bridge] Reconnecting in \(delay)s (attempt \(reconnectAttempts))")
+        print("[Bridge] \(host.name): reconnecting in \(delay)s (attempt \(reconnectAttempts))")
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self, self.reconnectPending, !self.isManualDisconnect else { return }
             self.openSocket()
@@ -285,14 +307,14 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
     // MARK: - URLSessionWebSocketDelegate
 
     func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol proto: String?) {
-        print("[Bridge] WebSocket opened")
+        print("[Bridge] \(host.name) WebSocket opened")
     }
 
     func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {
-        print("[Bridge] WebSocket closed: \(closeCode)")
+        print("[Bridge] \(host.name) WebSocket closed: \(closeCode)")
         DispatchQueue.main.async { [weak self] in
             guard let self, webSocketTask === self.webSocket else { return }
-            self.isConnected = false
+            self.setDisconnected()
             self.attemptReconnect()
         }
     }

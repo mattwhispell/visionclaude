@@ -57,16 +57,24 @@ struct TranscriptMessage: Identifiable {
     let text: String
     let timestamp: Date
     let toolCalls: [ToolCallResult]
+    /// Which computer the question went to, or the reply came from (shown when there are several).
+    let hostName: String?
+    /// Small JPEG of the snapshot sent with a question.
+    let thumbnail: Data?
 
     enum Role {
         case user
         case assistant
+        /// A note from the app itself ("Switched to Laptop"), never sent to Claude.
+        case system
     }
 
-    init(role: Role, text: String, toolCalls: [ToolCallResult] = []) {
+    init(role: Role, text: String, toolCalls: [ToolCallResult] = [], hostName: String? = nil, thumbnail: Data? = nil) {
         self.role = role
         self.text = text
         self.timestamp = Date()
         self.toolCalls = toolCalls
+        self.hostName = hostName
+        self.thumbnail = thumbnail
     }
 }

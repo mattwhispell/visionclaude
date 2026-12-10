@@ -32,6 +32,7 @@ const STATE_DIR = join(homedir(), '.claude', 'channels', 'visionclaude')
 const INBOX_DIR = join(STATE_DIR, 'inbox')    // images from phone
 const OUTBOX_DIR = join(STATE_DIR, 'outbox')  // files from Claude
 const ENV_FILE = join(STATE_DIR, '.env')
+const CONTEXT_FILE = join(STATE_DIR, 'context.json') // recent activity, see hooks/context-hook.ts
 
 // Load .env for ElevenLabs key
 try {
@@ -304,6 +305,19 @@ Bun.serve({
         tts: !!ELEVENLABS_KEY,
         auth: 'required',
       })
+    }
+
+    // ── Recent activity on this computer (for routing questions between hosts) ──
+    // Written by hooks/context-hook.ts from every Claude Code session on this machine.
+    if (url.pathname === '/context') {
+      if (!checkAuth(req)) return unauthorized()
+      try {
+        return new Response(readFileSync(CONTEXT_FILE, 'utf8'), {
+          headers: { 'content-type': 'application/json' },
+        })
+      } catch {
+        return Response.json({})
+      }
     }
 
     // ── Local IP endpoint ─────────────────────────────────────────────

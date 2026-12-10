@@ -11,8 +11,7 @@ struct SettingsView: View {
     let onConnect: () -> Void
     let onConnectGlasses: () -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var testResult: String?
-    @State private var isTesting = false
+    @State private var editingHost: HostConfig?
     @State private var showRayBanInstructions = false
     @State private var showAddCustomMode = false
     @State private var showExporter = false
@@ -68,6 +67,9 @@ struct SettingsView: View {
             .sheet(isPresented: $showAddCustomMode) {
                 AddCustomModeView(modeManager: modeManager)
             }
+            .sheet(item: $editingHost) { host in
+                hostEditor(host)
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Done") {
@@ -122,81 +124,66 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: - Server Settings
+    // MARK: - Hosts
 
     private var serverSection: some View {
         Section {
-            HStack(spacing: 14) {
-                settingIcon("server.rack", color: .blue)
-                Text("Host")
-                Spacer()
-                TextField("hostname.local", text: $config.gatewayHost)
-                    .multilineTextAlignment(.trailing)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .foregroundStyle(.secondary)
-            }
-
-            HStack(spacing: 14) {
-                settingIcon("number", color: .blue)
-                Text("Port")
-                Spacer()
-                TextField("18790", text: Binding(
-                    get: { String(config.gatewayPort) },
-                    set: { config.gatewayPort = Int($0) ?? 18790 }
-                ))
-                    .multilineTextAlignment(.trailing)
-                    .keyboardType(.numberPad)
-                    .foregroundStyle(.secondary)
-            }
-
-            HStack(spacing: 14) {
-                settingIcon("key.fill", color: .blue)
-                Text("Channel Token")
-                Spacer()
-                SecureField("paste token", text: $config.channelToken)
-                    .multilineTextAlignment(.trailing)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-            }
-
-            // Test Connection Button
-            Button {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                testConnection()
-            } label: {
-                HStack(spacing: 14) {
-                    settingIcon("bolt.horizontal.circle.fill", color: accentColor)
-
-                    Text("Test Connection")
-                        .foregroundStyle(.primary)
-
-                    Spacer()
-
-                    if isTesting {
-                        ProgressView()
-                            .tint(accentColor)
-                    } else if let result = testResult {
-                        HStack(spacing: 4) {
-                            Image(systemName: result.contains("OK") ? "checkmark.circle.fill" : "xmark.circle.fill")
-                                .foregroundStyle(result.contains("OK") ? .green : .red)
-                            Text(result)
-                                .font(.caption)
-                                .foregroundStyle(result.contains("OK") ? .green : .red)
+            ForEach(config.hosts) { host in
+                Button {
+                    editingHost = host
+                } label: {
+                    HostRow(host: host, isDefault: host.id == config.defaultHostId)
+                }
+                .swipeActions(edge: .leading) {
+                    if host.id != config.defaultHostId {
+                        Button {
+                            config.defaultHostId = host.id
+                        } label: {
+                            Label("Default", systemImage: "star.fill")
                         }
-                    } else {
-                        Image(systemName: "chevron.right")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.tertiary)
+                        .tint(.yellow)
                     }
                 }
             }
+            .onDelete { indexSet in
+                var hosts = config.hosts
+                hosts.remove(atOffsets: indexSet)
+                config.hosts = hosts
+            }
+
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                editingHost = HostConfig(name: config.hosts.isEmpty ? "PC" : "Laptop", host: "")
+            } label: {
+                HStack(spacing: 14) {
+                    settingIcon("plus.circle.fill", color: accentColor)
+                    Text("Add Computer")
+                        .foregroundStyle(.primary)
+                }
+            }
         } header: {
-            Label("Gateway Connection", systemImage: "network")
+            Label("Hosts", systemImage: "desktopcomputer")
                 .textCase(nil)
                 .font(.subheadline.weight(.semibold))
         } footer: {
-            Text("Enter the address of your VisionClaude gateway server. The channel token enables direct Claude Code integration.")
+            Text("Every computer running the VisionClaude channel. The app connects to all of them; the starred one is used first. Say \"switch to the laptop\" or \"on the PC, …\" to pick one. Swipe right to star, left to delete.")
+        }
+    }
+
+    private func hostEditor(_ host: HostConfig) -> some View {
+        HostEditView(
+            host: host,
+            isNew: !config.hosts.contains(where: { $0.id == host.id }),
+            isDefault: host.id == config.defaultHostId || config.hosts.isEmpty
+        ) { saved, makeDefault in
+            var hosts = config.hosts
+            if let index = hosts.firstIndex(where: { $0.id == saved.id }) {
+                hosts[index] = saved
+            } else {
+                hosts.append(saved)
+            }
+            config.hosts = hosts
+            if makeDefault { config.defaultHostId = saved.id }
         }
     }
 
@@ -664,21 +651,161 @@ struct SettingsView: View {
         }
     }
 
-    private func testConnection() {
+}
+
+// MARK: - Hosts
+
+/// A green/red dot from the host's /health, checked every few seconds while visible.
+struct HostStatusDot: View {
+    let host: HostConfig
+    @State private var online: Bool?
+
+    var body: some View {
+        Circle()
+            .fill(online == true ? Color.green : (online == false ? Color.red : Color.gray))
+            .frame(width: 9, height: 9)
+            .shadow(color: online == true ? .green.opacity(0.5) : .clear, radius: 3)
+            .task(id: host) {
+                while !Task.isCancelled {
+                    let ok = (try? await ClaudeBridge.checkHealth(of: host, timeout: 3))?.status == "ok"
+                    online = ok
+                    try? await Task.sleep(nanoseconds: 5_000_000_000)
+                }
+            }
+    }
+}
+
+struct HostRow: View {
+    let host: HostConfig
+    let isDefault: Bool
+
+    var body: some View {
+        HStack(spacing: 14) {
+            HostStatusDot(host: host)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(host.name.isEmpty ? "Unnamed" : host.name)
+                        .foregroundStyle(.primary)
+                    if isDefault {
+                        Image(systemName: "star.fill")
+                            .font(.caption)
+                            .foregroundStyle(.yellow)
+                    }
+                }
+                Text(host.host.isEmpty ? "No address" : "\(host.host):\(String(host.port))")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            if host.token.isEmpty {
+                Text("No token")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+            Image(systemName: "chevron.right")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.tertiary)
+        }
+    }
+}
+
+struct HostEditView: View {
+    @State var host: HostConfig
+    let isNew: Bool
+    @State var isDefault: Bool
+    let onSave: (HostConfig, Bool) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var testResult: String?
+    @State private var isTesting = false
+
+    init(host: HostConfig, isNew: Bool, isDefault: Bool, onSave: @escaping (HostConfig, Bool) -> Void) {
+        _host = State(initialValue: host)
+        self.isNew = isNew
+        _isDefault = State(initialValue: isDefault)
+        self.onSave = onSave
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Name (e.g. PC, Laptop)", text: $host.name)
+                    TextField("Address (Tailscale IP or name)", text: $host.host)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                    TextField("Port", text: Binding(
+                        get: { String(host.port) },
+                        set: { host.port = Int($0) ?? HostConfig.defaultPort }
+                    ))
+                    .keyboardType(.numberPad)
+                    SecureField("Channel token", text: $host.token)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                } footer: {
+                    Text("The name is what you say: \"switch to the \(host.name.isEmpty ? "laptop" : host.name.lowercased())\". The token is in .claude\\channels\\visionclaude\\.channel-token on that computer.")
+                }
+
+                Section {
+                    Toggle("Default computer", isOn: $isDefault)
+                    Button {
+                        test()
+                    } label: {
+                        HStack {
+                            Text("Test Connection")
+                            Spacer()
+                            if isTesting {
+                                ProgressView()
+                            } else if let testResult {
+                                Text(testResult)
+                                    .font(.caption)
+                                    .foregroundStyle(testResult.hasPrefix("OK") ? .green : .red)
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle(isNew ? "Add Computer" : host.name)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Save") {
+                        host.name = host.name.trimmingCharacters(in: .whitespaces)
+                        host.host = host.host.trimmingCharacters(in: .whitespaces)
+                        host.token = host.token.trimmingCharacters(in: .whitespacesAndNewlines)
+                        onSave(host, isDefault)
+                        dismiss()
+                    }
+                    .fontWeight(.semibold)
+                    .disabled(host.host.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+        }
+    }
+
+    /// /health needs no token, so also try the token on /context (401 means it's wrong).
+    private func test() {
         isTesting = true
         testResult = nil
-
+        let host = self.host
         Task {
-            do {
-                let bridge = ClaudeBridge(config: config)
-                let health = try await bridge.checkHealth()
-                testResult = "OK (\(health.status))"
-                UINotificationFeedbackGenerator().notificationOccurred(.success)
-            } catch {
-                testResult = "Failed"
+            defer { isTesting = false }
+            guard (try? await ClaudeBridge.checkHealth(of: host, timeout: 5))?.status == "ok" else {
+                testResult = "Can't reach it"
                 UINotificationFeedbackGenerator().notificationOccurred(.error)
+                return
             }
-            isTesting = false
+            let request = host.authorizedRequest(host.contextURL, timeout: 5)
+            let status = (try? await URLSession.shared.data(for: request)).flatMap { ($0.1 as? HTTPURLResponse)?.statusCode }
+            switch status {
+            case 401: testResult = "Reachable, wrong token"
+            case 404: testResult = "OK (older channel version)"
+            default: testResult = "OK"
+            }
+            UINotificationFeedbackGenerator().notificationOccurred(status == 401 ? .warning : .success)
         }
     }
 }

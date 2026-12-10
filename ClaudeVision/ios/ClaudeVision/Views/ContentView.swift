@@ -338,6 +338,10 @@ struct ContentView: View {
             .padding(.vertical, 8)
             .background(.ultraThinMaterial, in: Capsule())
 
+            if viewModel.hasMultipleHosts {
+                hostChip
+            }
+
             if viewModel.isProcessing {
                 ProgressView()
                     .tint(.anthropicOrange)
@@ -357,6 +361,45 @@ struct ContentView: View {
                     .frame(width: 36, height: 36)
                     .background(.ultraThinMaterial, in: Circle())
             }
+        }
+    }
+
+    // MARK: - Host Chip
+
+    /// The computer unlabelled questions go to; tap to pick another.
+    private var hostChip: some View {
+        let current = viewModel.currentHost
+        let online = current.map { viewModel.connectedHostIds.contains($0.id) } ?? false
+        return Menu {
+            ForEach(viewModel.config.hosts) { host in
+                Button {
+                    triggerHaptic(.light)
+                    viewModel.selectHost(host.id)
+                } label: {
+                    if host.id == current?.id {
+                        Label(host.name, systemImage: "checkmark")
+                    } else {
+                        Text(viewModel.connectedHostIds.contains(host.id) ? host.name : "\(host.name) (offline)")
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(online ? Color.green : Color.red)
+                    .frame(width: 7, height: 7)
+                Text(current?.name ?? "No host")
+                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .fixedSize()
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.6))
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(.ultraThinMaterial, in: Capsule())
         }
     }
 

@@ -13,6 +13,62 @@ struct ClaudeConfig: Codable {
     // would otherwise reset every setting to its default).
     var wakeWordSetting: Bool?
     var glassesSpeechSetting: Bool?
+    var hostList: [HostConfig]?
+    var defaultHostIdSetting: UUID?
+
+    // MARK: - Hosts
+
+    /// Stable id for the host made from the pre-hosts settings, so it keeps its identity
+    /// (default star, transcript labels) across launches before the list is first saved.
+    static let legacyHostId = UUID(uuidString: "00000000-0000-0000-0000-00000000C1A0")!
+
+    /// Every computer running the channel. Configs from before hosts existed get one host,
+    /// "PC", built from the old host/port/token fields.
+    var hosts: [HostConfig] {
+        get {
+            hostList ?? [HostConfig(id: Self.legacyHostId, name: "PC", host: gatewayHost,
+                                    port: gatewayPort, token: channelToken)]
+        }
+        set {
+            hostList = newValue
+            if !newValue.contains(where: { $0.id == defaultHostIdSetting }) {
+                defaultHostIdSetting = newValue.first?.id
+            }
+            mirrorDefaultHost()
+        }
+    }
+
+    /// The host to use when nothing else decides. Always one of `hosts` (or nil if there are none).
+    var defaultHostId: UUID? {
+        get {
+            let list = hosts
+            if let id = defaultHostIdSetting, list.contains(where: { $0.id == id }) { return id }
+            return list.first?.id
+        }
+        set {
+            defaultHostIdSetting = newValue
+            mirrorDefaultHost()
+        }
+    }
+
+    var defaultHost: HostConfig? {
+        let id = defaultHostId
+        return hosts.first { $0.id == id }
+    }
+
+    func host(id: UUID?) -> HostConfig? {
+        guard let id else { return nil }
+        return hosts.first { $0.id == id }
+    }
+
+    /// Keeps the old single-host fields equal to the default host, so an older build
+    /// installed over this one still finds a working server.
+    private mutating func mirrorDefaultHost() {
+        guard let host = defaultHost else { return }
+        gatewayHost = host.host
+        gatewayPort = host.port
+        channelToken = host.token
+    }
 
     /// Hands-free "Hey Claude" mode: the mic button keeps listening for the wake word.
     /// Off by default: a double-tap on the glasses (push-to-talk) uses far less battery.
@@ -26,26 +82,6 @@ struct ClaudeConfig: Codable {
         get { glassesSpeechSetting ?? true }
         set { glassesSpeechSetting = newValue }
     }
-
-    var baseURL: URL {
-        URL(string: "http://\(gatewayHost):\(gatewayPort)")!
-    }
-
-    var wsURL: URL {
-        var comps = URLComponents()
-        comps.scheme = "ws"
-        comps.host = gatewayHost
-        comps.port = gatewayPort
-        comps.path = "/ws"
-        if !channelToken.isEmpty {
-            comps.queryItems = [URLQueryItem(name: "token", value: channelToken)]
-        }
-        return comps.url!
-    }
-
-    var chatURL: URL { baseURL.appendingPathComponent("chat") }
-    var healthURL: URL { baseURL.appendingPathComponent("health") }
-    var toolsURL: URL { baseURL.appendingPathComponent("tools") }
 
     // MARK: - Persistence
 

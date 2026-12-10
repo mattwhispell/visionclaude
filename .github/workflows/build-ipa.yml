@@ -7,6 +7,8 @@ on:
   # Those builds use a placeholder Team ID: install IPAs only from a manual run.
   push:
     branches: ["overnight/**"]
+    # Log and doc updates don't change the app.
+    paths-ignore: ["**/*.md"]
   workflow_dispatch:
     inputs:
       team_id:
