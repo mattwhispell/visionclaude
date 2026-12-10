@@ -119,6 +119,23 @@ class AudioDataPlayer: NSObject, AVAudioPlayerDelegate {
     }
 }
 
+// MARK: - Heartbeat
+
+/// Thread-safe "last time something happened" clock, written from the audio thread.
+final class Heartbeat: @unchecked Sendable {
+    private let lock = NSLock()
+    private var last = ProcessInfo.processInfo.systemUptime
+
+    func beat() {
+        lock.lock(); last = ProcessInfo.processInfo.systemUptime; lock.unlock()
+    }
+
+    var secondsSinceLastBeat: TimeInterval {
+        lock.lock(); defer { lock.unlock() }
+        return ProcessInfo.processInfo.systemUptime - last
+    }
+}
+
 // MARK: - Speech Manager
 
 @MainActor
@@ -140,6 +157,19 @@ class SpeechManager: NSObject, ObservableObject {
 
     // Fallback TTS — Apple (if no ElevenLabs key)
     private let appleSynthesizer = AVSpeechSynthesizer()
+
+    /// When the current utterance's first words were heard (for the follow-up window).
+    @Published private(set) var utteranceStartedAt: Date?
+
+    /// Updated from the audio thread on every mic buffer, so a stalled engine can be detected.
+    private let heartbeat = Heartbeat()
+
+    /// True only if listening AND mic audio actually arrived recently. A Bluetooth route change
+    /// (playback → glasses mic) can stop the engine without any callback, leaving
+    /// `isListening` true while nothing is heard.
+    var isHearingAudio: Bool {
+        isListening && heartbeat.secondsSinceLastBeat < 3
+    }
 
     // Pause detection
     private var silenceTimer: Timer?
@@ -221,7 +251,10 @@ class SpeechManager: NSObject, ObservableObject {
                          userInfo: [NSLocalizedDescriptionKey: "Audio input not ready — try again"])
         }
 
+        let heartbeat = self.heartbeat
+        heartbeat.beat() // counts as fresh until the first buffer arrives
         inputNode.installTap(onBus: 0, bufferSize: 4096, format: recordingFormat) { [weak self] buffer, _ in
+            heartbeat.beat()
             self?.recognitionRequest?.append(buffer)
         }
 
@@ -232,6 +265,7 @@ class SpeechManager: NSObject, ObservableObject {
             Task { @MainActor in
                 guard let self else { return }
                 if let result {
+                    if self.utteranceStartedAt == nil { self.utteranceStartedAt = Date() }
                     self.transcribedText = result.bestTranscription.formattedString
                     self.resetSilenceTimer()
                     if result.isFinal { self.handleFinalResult() }
@@ -242,6 +276,7 @@ class SpeechManager: NSObject, ObservableObject {
 
         isListening = true
         transcribedText = ""
+        utteranceStartedAt = nil
     }
 
     func stopListening() {

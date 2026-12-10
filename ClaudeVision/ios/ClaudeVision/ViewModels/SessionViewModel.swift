@@ -104,10 +104,7 @@ class SessionViewModel: ObservableObject {
                     // Play TTS audio from channel server
                     self.state = .speaking
                     self.speechManager.playRemoteAudio(url: url) { [weak self] in
-                        Task { @MainActor in
-                            guard let self, self.isConnected, self.state == .speaking else { return }
-                            self.startListening()
-                        }
+                        Task { @MainActor in self?.replyFinished() }
                     }
                 } else {
                     // Fallback to local TTS
@@ -206,6 +203,7 @@ class SessionViewModel: ObservableObject {
     }
 
     func disconnect() {
+        handsFree = false
         speechManager.stopListening()
         speechManager.stopSpeaking()
         cameraManager.stop()
@@ -237,6 +235,7 @@ class SessionViewModel: ObservableObject {
             }
             if isConnected && !speechManager.isListening {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+                    self?.handsFree = true
                     self?.startListening()
                 }
             }
@@ -266,6 +265,7 @@ class SessionViewModel: ObservableObject {
 
     func interruptSpeaking() {
         speechManager.stopSpeaking()
+        openFollowUpWindow()
         print("[Session] Speaking interrupted by user — resuming listening")
         // Brief delay for audio session to settle after stopping playback
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
@@ -275,13 +275,44 @@ class SessionViewModel: ObservableObject {
 
     // MARK: - Voice
 
+    /// The mic button turns hands-free mode on and off. While on, the app keeps listening:
+    /// after every reply, after errors, and whenever the mic silently stops delivering audio.
     func toggleListening() {
-        if speechManager.isListening {
+        if handsFree || speechManager.isListening {
+            handsFree = false
             speechManager.stopListening()
             state = .idle
         } else {
+            audioInterrupted = false // an interruption that ended without .shouldResume never clears it
+            handsFree = true
             startListening()
         }
+    }
+
+    @Published private(set) var handsFree = false {
+        didSet { handsFree ? startListenerWatchdog() : stopListenerWatchdog() }
+    }
+    private var listenerWatchdog: Timer?
+
+    private func startListenerWatchdog() {
+        listenerWatchdog?.invalidate()
+        listenerWatchdog = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.checkListener() }
+        }
+    }
+
+    private func stopListenerWatchdog() {
+        listenerWatchdog?.invalidate()
+        listenerWatchdog = nil
+    }
+
+    /// Restarts the mic if hands-free is on, nothing else is happening, and no audio is arriving.
+    private func checkListener() {
+        guard handsFree, isConnected, !isProcessing, !audioInterrupted,
+              state != .speaking, state != .thinking, !speechManager.isSpeaking,
+              !speechManager.isHearingAudio else { return }
+        print("[Session] Listener not hearing audio — restarting mic")
+        startListening()
     }
 
     func startListening(isRetry: Bool = false) {
@@ -327,10 +358,16 @@ class SessionViewModel: ObservableObject {
 
         NotificationCenter.default.publisher(for: .audioInterruptionBegan)
             .sink { [weak self] _ in
+                self?.audioInterrupted = true
                 self?.speechManager.stopListening()
                 self?.speechManager.stopSpeaking()
                 self?.state = .idle
             }
+            .store(in: &cancellables)
+
+        // The watchdog resumes listening once the interruption (e.g. a phone call) is over.
+        NotificationCenter.default.publisher(for: .audioInterruptionEnded)
+            .sink { [weak self] _ in self?.audioInterrupted = false }
             .store(in: &cancellables)
     }
 
@@ -341,24 +378,33 @@ class SessionViewModel: ObservableObject {
         pattern: #"\b(hey|hi|ok|okay)[\s,]+(claude|cloud|clod|claud|clawed)\b[\s,.!?]*"#,
         options: .caseInsensitive
     )
-    /// After a bare "Hey Claude", the next sentence is sent without needing the wake word.
-    private var wakeArmedUntil: Date = .distantPast
+    /// Speech that *starts* before this time is sent without the wake word: a follow-up
+    /// right after Claude finishes answering, or the sentence after a bare "Hey Claude".
+    private var followUpUntil: Date = .distantPast
+    private let followUpWindow: TimeInterval = 10
+    private var audioInterrupted = false
+
+    private func openFollowUpWindow() {
+        followUpUntil = Date().addingTimeInterval(followUpWindow)
+    }
 
     /// What to send to Claude, or nil if the speech wasn't addressed to it.
     private func commandAfterWakeWord(_ text: String) -> String? {
         guard config.wakeWordEnabled else { return text }
-        if Date() < wakeArmedUntil {
-            wakeArmedUntil = .distantPast
-            return text
+
+        if let match = wakeWord.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+           let end = Range(match.range, in: text)?.upperBound {
+            let command = text[end...].trimmingCharacters(in: .whitespacesAndNewlines)
+            if command.isEmpty {
+                openFollowUpWindow() // bare "Hey Claude": the next sentence is the question
+                return nil
+            }
+            return command
         }
-        guard let match = wakeWord.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
-              let end = Range(match.range, in: text)?.upperBound else { return nil }
-        let command = text[end...].trimmingCharacters(in: .whitespacesAndNewlines)
-        if command.isEmpty {
-            wakeArmedUntil = Date().addingTimeInterval(8)
-            return nil
-        }
-        return command
+
+        // No wake word: accept it only if they started talking inside the follow-up window.
+        let startedAt = speechManager.utteranceStartedAt ?? Date()
+        return startedAt < followUpUntil ? text : nil
     }
 
     // MARK: - Send Message
@@ -436,11 +482,19 @@ class SessionViewModel: ObservableObject {
             .filter { !$0 }
             .first()
             .receive(on: RunLoop.main)
-            .sink { [weak self] _ in
-                guard let self, self.isConnected, self.state == .speaking else { return }
-                self.startListening()
-            }
+            .sink { [weak self] _ in self?.replyFinished() }
             .store(in: &cancellables)
+    }
+
+    /// Claude finished speaking: open the follow-up window and, in hands-free mode, listen again.
+    private func replyFinished() {
+        guard state == .speaking else { return }
+        openFollowUpWindow()
+        if handsFree && isConnected {
+            startListening()
+        } else {
+            state = isConnected ? .idle : .disconnected
+        }
     }
 
     func resetConversation() async {
