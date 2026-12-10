@@ -29,9 +29,15 @@ struct HostConfig: Codable, Identifiable, Equatable, Hashable {
     var contextURL: URL { url(scheme: "http", path: "/context") }
     var chatURL: URL { url(scheme: "http", path: "/chat") }
 
-    /// Full URL for a server-relative path such as "/files/tts-1.mp3".
+    /// Full URL for a server-relative path such as "/files/tts-1.mp3", with the token
+    /// (the server only serves files to the phone).
     func fileURL(_ path: String) -> URL? {
-        URL(string: path, relativeTo: baseURL)?.absoluteURL
+        guard let absolute = URL(string: path, relativeTo: baseURL)?.absoluteURL,
+              var comps = URLComponents(url: absolute, resolvingAgainstBaseURL: false) else { return nil }
+        if !token.isEmpty {
+            comps.queryItems = (comps.queryItems ?? []) + [URLQueryItem(name: "token", value: token)]
+        }
+        return comps.url
     }
 
     /// A request with the channel token attached, for the token-protected endpoints.

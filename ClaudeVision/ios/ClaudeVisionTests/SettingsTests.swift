@@ -36,7 +36,9 @@ final class AddHostLinkTests: XCTestCase {
         let host = HostConfig(name: "PC", host: "100.1.2.3", port: 18790, token: "t0k")
         XCTAssertEqual(host.healthURL.absoluteString, "http://100.1.2.3:18790/health")
         XCTAssertEqual(host.wsURL.absoluteString, "ws://100.1.2.3:18790/ws?token=t0k")
-        XCTAssertEqual(host.fileURL("/files/tts-1.mp3")?.absoluteString, "http://100.1.2.3:18790/files/tts-1.mp3")
+        XCTAssertEqual(host.fileURL("/files/tts-1.mp3")?.absoluteString, "http://100.1.2.3:18790/files/tts-1.mp3?token=t0k")
+        let open = HostConfig(name: "PC", host: "100.1.2.3")
+        XCTAssertEqual(open.fileURL("/files/a.mp3")?.absoluteString, "http://100.1.2.3:18790/files/a.mp3")
         XCTAssertEqual(host.authorizedRequest(host.contextURL).value(forHTTPHeaderField: "Authorization"), "Bearer t0k")
     }
 }

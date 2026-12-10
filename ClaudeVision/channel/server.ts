@@ -406,6 +406,8 @@ Bun.serve({
 
     // ── Serve files (TTS audio, attachments) ────────────────────────────
     if (url.pathname.startsWith('/files/')) {
+      // TTS audio and files Claude attached: token required (the app adds ?token=).
+      if (!checkAuth(req)) return unauthorized()
       const f = url.pathname.slice(7)
       if (f.includes('..') || f.includes('/')) return new Response('bad', { status: 400 })
       try {
