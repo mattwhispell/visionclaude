@@ -242,10 +242,12 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
         guard generation == gen, session.state == .started, camera == nil else { return }
 
         // 4. Add the camera and start streaming.
+        // Bluetooth Classic has far less bandwidth than Wi-Fi, so ask for medium/24fps.
+        // Claude only gets about one JPEG per second anyway.
         let config = StreamConfiguration(
             videoCodec: .raw,
-            resolution: .high,
-            frameRate: 30
+            resolution: .medium,
+            frameRate: 24
         )
         do {
             guard let newCamera = try session.addCamera(config: config) else {
@@ -361,7 +363,7 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
             switch e {
             case .deviceNotFound: return "Glasses not found. Power them on and unfold them."
             case .deviceNotConnected:
-                return "Couldn't reach the glasses camera over Wi-Fi. Allow Local Network for VisionClaude and accept joining the glasses' Wi-Fi."
+                return "Couldn't reach the glasses camera (no Bluetooth Classic or Wi-Fi camera link). Check the glasses are connected in iPhone Bluetooth settings."
             case .permissionDenied: return "Camera permission denied. Allow it in the Meta AI app."
             case .hingesClosed: return "Unfold the glasses (or put them on) to stream."
             case .thermalHot: return "Glasses are too hot. Streaming paused."
