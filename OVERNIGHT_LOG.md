@@ -28,6 +28,9 @@ and the running channel were not touched.
 | `55d3871` | Voice approvals (answer Claude Code's Allow/Deny prompts from the phone) | see CI |
 | `923baf2` | Unit tests + simulator test job in CI | see CI |
 | `b4c8b3c` | Security: `/files/` (TTS audio, attachments) now needs the token | see CI |
+| `fd13b0e` | Pause when the glasses come off; read the missed reply when they're back on | see CI |
+| `ebbabb6` | Settings sections grouped in setup order | see CI |
+| `a0fd0bd` | Mode instructions sent once per host session (fewer tokens) | see CI |
 
 ### Multiple hosts (Task 1)
 - **Settings → Hosts** replaces the old Host/Port/Token fields. Your current server becomes a host
@@ -117,6 +120,29 @@ and the running channel were not touched.
 - Wake-word matching moved into `Models/WakeWord.swift` so it can be tested. When the app is
   launched as the test host it skips the glasses toolkit, camera and mic.
 
+### More polish
+- **Glasses off = pause**: taking them off (with the glasses as the source) stops speech, listening
+  and the camera. A reply that arrives meanwhile is kept (it's in the transcript) and read out,
+  "While your glasses were off, …", when they go back on.
+- **Settings** regrouped in setup order: connection + hosts, glasses + camera, voice + ElevenLabs,
+  then modes and backup.
+- **Fewer tokens per question**: the mode's full instructions are sent once per host session (and
+  again after a reconnect, a mode change or Reset); otherwise just `[Mode: Name]`. The server tells
+  Claude what the bare tag means, and that a message without a picture has no image to describe.
+
+### Task 2 items skipped or changed, and why
+- **Speak the first sentence early (latency):** not possible on this path. Claude's reply arrives as
+  one `reply` tool call, not a stream, so there's no first sentence to start on. The `speak` field
+  (short spoken version) is the practical win. With ElevenLabs on, the server waits for the audio
+  before sending; Apple TTS starts at once.
+- **`session.pause()` on doff:** not used. The toolkit's known issue (beta capabilities don't come
+  back after a resume) would break glasses speech recognition after every doff. Stopping our own
+  speech, listening and camera gets most of the battery saving without that risk.
+- **100 KB WebSocket vs `/upload` threshold:** kept. A 1280 px snapshot at the default quality (0.85)
+  is roughly 150–350 KB, so snapshots go through `/upload` (multipart, no base64 bloat); text and
+  thumbnails go over the WebSocket. If you lower JPEG quality, small snapshots switch to the socket,
+  which is fine.
+
 ### Security fix
 - `/files/` (ElevenLabs audio of Claude's replies, files Claude attached) was served **before** the
   token check, so anyone who could reach the port and guess `tts-<milliseconds>.mp3` could fetch it.
@@ -162,6 +188,8 @@ Voice:
 - [ ] Snapshots on Auto: "what's this?" sends a picture (thumbnail in the transcript); "what time is
       it?" doesn't. Mechanic mode always sends one.
 - [ ] Main screen with glasses: battery % shows; the hint says "Double-tap the glasses to ask".
+- [ ] Ask something long, take the glasses off while it's answering: speech stops. Put them back
+      on: "While your glasses were off, …" is read out if a reply came in meanwhile.
 
 Voice approvals (after adding `VISIONCLAUDE_PERMISSION_RELAY=1` to the PC's `.env` and restarting):
 - [ ] Ask something that makes Claude run a command not on its allow list: the phone reads the
@@ -171,6 +199,9 @@ Voice approvals (after adding `VISIONCLAUDE_PERMISSION_RELAY=1` to the PC's `.en
 ## Things you need to do
 
 - **Restart the PC's channel** after merging (server changes).
+- **Meta Wearables Developer Center:** if the double-tap or glasses speech recognition don't work,
+  make sure the app's **Inputs**, **Speech** and **Voice Invocation** capabilities are enabled there
+  (the toolkit refuses them otherwise; the app then falls back to the phone mic).
 - **Laptop**: clone the repo, run `ClaudeVision\channel\setup-host.ps1 -Name Laptop`, start it with
   the shortcut, scan the QR code with the phone.
 - **Activity hook** (optional, for routing by topic): on each computer run
