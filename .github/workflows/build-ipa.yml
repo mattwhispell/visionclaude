@@ -2,7 +2,12 @@
 # Put this file at .github/workflows/build-ipa.yml in your fork.
 name: Build unsigned IPA
 
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      team_id:
+        description: Your Apple Team ID (Meta's glasses toolkit reads it from Info.plist)
+        required: true
 
 jobs:
   build:
@@ -13,6 +18,9 @@ jobs:
       - name: Generate Xcode project
         working-directory: ClaudeVision/ios
         run: |
+          # App code uses StreamSession, which the Meta toolkit renamed in 0.7.0
+          sed -i '' 's/from: "0.5.0"/exactVersion: "0.6.0"/' project.yml
+          grep -q 'exactVersion: "0.6.0"' project.yml
           brew install xcodegen
           xcodegen generate
 
@@ -26,6 +34,7 @@ jobs:
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath build \
+            DEVELOPMENT_TEAM="${{ inputs.team_id }}" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
 
       - name: Package .ipa
