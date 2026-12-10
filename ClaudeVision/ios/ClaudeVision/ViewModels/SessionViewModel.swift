@@ -313,7 +313,13 @@ class SessionViewModel: ObservableObject {
 
         speechManager.onSpeechPause = { [weak self] text in
             Task { @MainActor in
-                await self?.handleUserSpeech(text)
+                guard let self else { return }
+                guard let command = self.commandAfterWakeWord(text) else {
+                    print("[Session] No wake word, ignoring: \"\(text.prefix(60))\"")
+                    self.startListening()
+                    return
+                }
+                await self.handleUserSpeech(command)
             }
         }
 
@@ -326,6 +332,33 @@ class SessionViewModel: ObservableObject {
                 self?.state = .idle
             }
             .store(in: &cancellables)
+    }
+
+    // MARK: - Wake Word
+
+    /// "Hey Claude", plus spellings speech recognition often produces for "Claude".
+    private let wakeWord = try! NSRegularExpression(
+        pattern: #"\b(hey|hi|ok|okay)[\s,]+(claude|cloud|clod|claud|clawed)\b[\s,.!?]*"#,
+        options: .caseInsensitive
+    )
+    /// After a bare "Hey Claude", the next sentence is sent without needing the wake word.
+    private var wakeArmedUntil: Date = .distantPast
+
+    /// What to send to Claude, or nil if the speech wasn't addressed to it.
+    private func commandAfterWakeWord(_ text: String) -> String? {
+        guard config.wakeWordEnabled else { return text }
+        if Date() < wakeArmedUntil {
+            wakeArmedUntil = .distantPast
+            return text
+        }
+        guard let match = wakeWord.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              let end = Range(match.range, in: text)?.upperBound else { return nil }
+        let command = text[end...].trimmingCharacters(in: .whitespacesAndNewlines)
+        if command.isEmpty {
+            wakeArmedUntil = Date().addingTimeInterval(8)
+            return nil
+        }
+        return command
     }
 
     // MARK: - Send Message

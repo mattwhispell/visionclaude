@@ -9,6 +9,15 @@ struct ClaudeConfig: Codable {
     var elevenLabsAPIKey: String = ""
     var elevenLabsVoiceId: String = "21m00Tcm4TlvDq8ikWAM" // Rachel (default)
     var channelToken: String = ""
+    // Optional so configs saved before this setting existed still decode (a missing key
+    // would otherwise reset every setting to its default).
+    var wakeWordSetting: Bool?
+
+    /// Only send speech that starts with "Hey Claude".
+    var wakeWordEnabled: Bool {
+        get { wakeWordSetting ?? true }
+        set { wakeWordSetting = newValue }
+    }
 
     var baseURL: URL {
         URL(string: "http://\(gatewayHost):\(gatewayPort)")!

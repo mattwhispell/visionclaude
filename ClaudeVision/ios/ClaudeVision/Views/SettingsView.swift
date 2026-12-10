@@ -466,6 +466,19 @@ struct SettingsView: View {
                     .tint(accentColor)
             }
 
+            Toggle(isOn: $config.wakeWordEnabled) {
+                HStack(spacing: 14) {
+                    settingIcon("ear", color: .green)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Wake Word")
+                        Text("Only send speech that starts with \"Hey Claude\"")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .tint(accentColor)
+
             HStack(spacing: 14) {
                 settingIcon("speaker.wave.3.fill", color: .green)
                 Text("TTS Provider")
