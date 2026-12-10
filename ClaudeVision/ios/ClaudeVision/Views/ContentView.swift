@@ -131,6 +131,7 @@ struct ContentView: View {
                 config: $viewModel.config,
                 activeFrameSource: $viewModel.activeFrameSource,
                 isConnected: viewModel.isConnected,
+                connectedHostIds: viewModel.connectedHostIds,
                 frameSourceStatus: viewModel.frameSourceStatus,
                 rayBanManager: viewModel.rayBanManager,
                 modeManager: viewModel.modeManager,

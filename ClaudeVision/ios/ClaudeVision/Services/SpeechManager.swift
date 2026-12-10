@@ -149,7 +149,7 @@ class SpeechManager: NSObject, ObservableObject {
     private let speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
-    private let audioEngine = AVAudioEngine()
+    private var audioEngine = AVAudioEngine()
 
     // TTS — ElevenLabs (direct REST, no package)
     private var elevenLabsClient: ElevenLabsTTSClient?
@@ -240,10 +240,17 @@ class SpeechManager: NSObject, ObservableObject {
 
         recognitionRequest = request
 
-        let inputNode = audioEngine.inputNode
+        var inputNode = audioEngine.inputNode
         // Use the node's ACTUAL output format — this adapts to whatever
         // audio route is active (iPhone mic = 48kHz, Bluetooth HFP = 16kHz)
-        let recordingFormat = inputNode.outputFormat(forBus: 0)
+        var recordingFormat = inputNode.outputFormat(forBus: 0)
+        if recordingFormat.channelCount == 0 || recordingFormat.sampleRate == 0 {
+            // After playback the route switches (e.g. glasses A2DP → HFP mic) and the old
+            // engine's input node stays stuck on the dead route; a fresh engine picks up the new one.
+            audioEngine = AVAudioEngine()
+            inputNode = audioEngine.inputNode
+            recordingFormat = inputNode.outputFormat(forBus: 0)
+        }
 
         // Guard against zero-channel format (happens during route transitions)
         guard recordingFormat.channelCount > 0, recordingFormat.sampleRate > 0 else {

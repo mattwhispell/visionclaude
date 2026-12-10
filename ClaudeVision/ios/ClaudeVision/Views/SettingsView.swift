@@ -5,6 +5,7 @@ struct SettingsView: View {
     @Binding var config: ClaudeConfig
     @Binding var activeFrameSource: FrameSourceType
     let isConnected: Bool
+    var connectedHostIds: Set<UUID> = []
     let frameSourceStatus: FrameSourceStatus
     let rayBanManager: RayBanManager
     @ObservedObject var modeManager: ModeManager
@@ -126,7 +127,7 @@ struct SettingsView: View {
                 Button {
                     editingHost = host
                 } label: {
-                    HostRow(host: host, isDefault: host.id == config.defaultHostId)
+                    HostRow(host: host, isDefault: host.id == config.defaultHostId, isConnected: connectedHostIds.contains(host.id))
                 }
                 .swipeActions(edge: .leading) {
                     if host.id != config.defaultHostId {
@@ -705,10 +706,14 @@ struct SettingsView: View {
 
 // MARK: - Hosts
 
-/// A green/red dot from the host's /health, checked every few seconds while visible.
+/// A green/red dot: green while the app's socket to the host is open, otherwise from the
+/// host's /health, checked every few seconds while visible.
 struct HostStatusDot: View {
     let host: HostConfig
-    @State private var online: Bool?
+    var isConnected = false
+    @State private var healthy: Bool?
+
+    private var online: Bool? { isConnected ? true : healthy }
 
     var body: some View {
         Circle()
@@ -718,7 +723,9 @@ struct HostStatusDot: View {
             .task(id: host) {
                 while !Task.isCancelled {
                     let ok = (try? await ClaudeBridge.checkHealth(of: host, timeout: 3))?.status == "ok"
-                    online = ok
+                    // A cancelled check isn't an answer from the host: don't paint it red.
+                    if Task.isCancelled { break }
+                    healthy = ok
                     try? await Task.sleep(nanoseconds: 5_000_000_000)
                 }
             }
@@ -728,10 +735,11 @@ struct HostStatusDot: View {
 struct HostRow: View {
     let host: HostConfig
     let isDefault: Bool
+    var isConnected = false
 
     var body: some View {
         HStack(spacing: 14) {
-            HostStatusDot(host: host)
+            HostStatusDot(host: host, isConnected: isConnected)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(host.name.isEmpty ? "Unnamed" : host.name)
