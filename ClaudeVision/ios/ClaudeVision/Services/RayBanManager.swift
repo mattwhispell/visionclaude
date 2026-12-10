@@ -244,8 +244,10 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
         // 4. Add the camera and start streaming.
         // Bluetooth Classic has far less bandwidth than Wi-Fi, so ask for medium/24fps.
         // Claude only gets about one JPEG per second anyway.
+        // hvc1, not raw: the toolkit pauses a raw stream when the app is backgrounded
+        // (phone locked) and ends it with an error; an hvc1 stream keeps flowing.
         let config = StreamConfiguration(
-            videoCodec: .raw,
+            videoCodec: .hvc1,
             resolution: .medium,
             frameRate: 24
         )
@@ -290,8 +292,9 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
             }
         }.store(in: streamTokens)
 
+        let decoder = HEVCFrameDecoder()
         stream.videoFramePublisher.listen { [weak self] videoFrame in
-            guard let uiImage = videoFrame.makeUIImage() else { return }
+            guard let uiImage = decoder.decode(videoFrame.sampleBuffer) else { return }
             Task { @MainActor [weak self] in
                 guard let self, self.generation == gen else { return }
 

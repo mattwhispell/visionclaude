@@ -22,7 +22,8 @@ For a Claude Code agent picking this up on the user's laptop. The user will say 
 3. **Bluetooth Classic instead of Wi-Fi** (`ed3dcbd`). In toolkit 1.x the camera normally streams over a Wi-Fi network the glasses host. That needs the **Hotspot Configuration** entitlement, which Apple only grants to **paid** developer accounts. Apple's capability table lists Hotspot and Access WiFi Information for ADP and ADEP only. The user signs with a **free** Apple ID in Sideloadly, so the stream failed with `StreamError.deviceNotConnected` and iOS never asked to join the glasses' Wi-Fi. The fix:
    - `com.meta.ar.wearable` in `UISupportedExternalAccessoryProtocols` and `external-accessory` in `UIBackgroundModes` (the Bluetooth Classic path) are back.
    - `_bonjour._tcp` is left out of `NSBonjourServices` so the toolkit doesn't pick the Wi-Fi path. `_http._tcp` stays for the gateway.
-   - The stream asks for `.medium` resolution at 24 fps (`.raw` codec) because Bluetooth has little bandwidth.
+   - The stream asks for `.medium` resolution at 24 fps because Bluetooth has little bandwidth.
+   - The codec is `.hvc1`, not `.raw`: the toolkit pauses a raw stream when the phone locks and ends it with "critical error, the stream should end". `Services/HEVCFrameDecoder.swift` software-decodes the frames, because iOS drops hardware decoders in the background.
    
    Meta's docs call Bluetooth Classic "optional" and never confirm that camera streaming works over it, so treat it as empirical.
 4. **To switch to Wi-Fi later** (if the user gets a paid Apple account): add `_bonjour._tcp` back. Probably also drop the Bluetooth Classic entries, which Meta recommends. `ClaudeVision/ClaudeVision.entitlements` already has Hotspot and Wi-Fi Info, and the workflow embeds them.
