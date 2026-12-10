@@ -9,8 +9,9 @@ import MWDATSpeech
 /// Owns the device session with the Meta Ray-Ban glasses and everything attached to it
 /// (Wearables Device Access Toolkit 1.1).
 ///
-/// Battery: nothing streams while idle. The session stays started with the camera ready and
-/// its video stream off; the stream runs only for the few frames a snapshot needs.
+/// Battery: nothing streams while idle. The session stays started without the camera; the
+/// camera is added for the few frames a snapshot needs and released right after, which also
+/// keeps the glasses' capture button free for normal photos.
 /// Beta capabilities (may be refused by the glasses; callers fall back):
 /// - Inputs: a touchpad double-tap arrives as `.select` → `onDoubleTap`.
 /// - Speech: speech recognition runs on the glasses → `onTranscription`, so the phone
@@ -308,7 +309,8 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
         let micGranted = wantsGlassesSpeech ? await ensurePermission(.microphone) : false
         guard generation == gen, session.state == .started else { return }
 
-        addCameraIfNeeded(on: session, generation: gen)
+        // The camera is added only for a snapshot and released after it: while an app holds
+        // the camera, the glasses' own capture button can't take photos.
         addInputs(on: session)
         if micGranted {
             addSpeech(on: session)
@@ -494,6 +496,7 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
     private func addCameraIfNeeded(on session: DeviceSession, generation gen: Int) {
         if let camera, camera.state == .started || camera.state == .starting { return }
         camera = nil
+        streamTokens.clear()
         do {
             guard let newCamera = try session.addCamera(config: snapshotConfig) else {
                 print("[RayBan] Camera not added (session not started)")
@@ -528,15 +531,18 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
         }
     }
 
-    /// Turns the camera stream off. The camera itself stays ready for the next snapshot.
+    /// Turns the camera off and releases it, so the glasses' capture button works again.
+    /// The next snapshot adds it back.
     func coolDownCamera() {
         coolDownTask?.cancel()
         coolDownTask = nil
-        guard warmStartedAt != nil else { return }
         warmStartedAt = nil
         firstFrameAt = nil
-        camera?.stream.stop()
-        print("[RayBan] Camera off")
+        guard let camera else { return }
+        streamTokens.clear()
+        self.camera = nil
+        camera.stop()
+        print("[RayBan] Camera released")
     }
 
     /// One JPEG from the glasses camera, or nil if none arrived in time.
