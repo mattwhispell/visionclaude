@@ -176,7 +176,8 @@ extension CameraManager: AVCaptureVideoDataOutputSampleBufferDelegate {
         guard let cgImage = context.createCGImage(ciImage, from: ciImage.extent) else { return }
 
         let uiImage = UIImage(cgImage: cgImage)
-        guard let jpegData = uiImage.jpegData(compressionQuality: jpegQuality) else { return }
+        // 1080p frames are larger than Claude needs: longest side 1280 keeps text readable.
+        guard let jpegData = ImageScaling.jpeg(uiImage, maxDimension: 1280, quality: jpegQuality) else { return }
 
         DispatchQueue.main.async { [weak self] in
             self?.latestFrame = jpegData

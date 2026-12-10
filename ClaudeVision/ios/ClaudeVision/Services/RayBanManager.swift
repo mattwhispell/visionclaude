@@ -550,7 +550,8 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
         while Date() < deadline {
             if let first = firstFrameAt, Date().timeIntervalSince(first) >= exposureSettleTime,
                latestImageAt > first, let image = latestImage {
-                let jpeg = image.jpegData(compressionQuality: jpegQuality)
+                // Longest side 1280: plenty for Claude to read text, fewer bytes and tokens.
+                let jpeg = ImageScaling.jpeg(image, maxDimension: 1280, quality: jpegQuality)
                 latestFrame = jpeg
                 coolDownCamera()
                 print("[RayBan] Snapshot: \(jpeg?.count ?? 0) bytes")

@@ -15,6 +15,27 @@ struct ClaudeConfig: Codable {
     var glassesSpeechSetting: Bool?
     var hostList: [HostConfig]?
     var defaultHostIdSetting: UUID?
+    var snapshotModeSetting: SnapshotMode?
+    var followUpWindowSetting: Double?
+    var soundCuesSetting: Bool?
+
+    /// When to attach a camera snapshot. Auto by default: only for questions that sound visual.
+    var snapshotMode: SnapshotMode {
+        get { snapshotModeSetting ?? .auto }
+        set { snapshotModeSetting = newValue }
+    }
+
+    /// Seconds after a reply (or a double-tap) during which you can talk without "Hey Claude".
+    var followUpWindow: Double {
+        get { followUpWindowSetting ?? 10 }
+        set { followUpWindowSetting = newValue }
+    }
+
+    /// Short sounds for listening, sent, reply and error.
+    var soundCuesEnabled: Bool {
+        get { soundCuesSetting ?? true }
+        set { soundCuesSetting = newValue }
+    }
 
     // MARK: - Hosts
 

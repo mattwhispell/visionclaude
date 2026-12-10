@@ -1,20 +1,25 @@
 import UIKit
 
+/// Image downscaling with Core Graphics only, so it's safe off the main thread (camera callbacks).
 enum ImageScaling {
-    /// JPEG of `image` with its longest side at most `maxDimension` points (never upscaled).
+    /// JPEG of `image` with its longest side at most `maxDimension` pixels (never upscaled).
     static func jpeg(_ image: UIImage, maxDimension: CGFloat, quality: CGFloat) -> Data? {
-        let size = image.size
-        let longest = max(size.width, size.height)
+        guard let cgImage = image.cgImage else { return image.jpegData(compressionQuality: quality) }
+        let width = CGFloat(cgImage.width), height = CGFloat(cgImage.height)
+        let longest = max(width, height)
         guard longest > 0 else { return nil }
         if longest <= maxDimension { return image.jpegData(compressionQuality: quality) }
+
         let scale = maxDimension / longest
-        let target = CGSize(width: (size.width * scale).rounded(), height: (size.height * scale).rounded())
-        let format = UIGraphicsImageRendererFormat.default()
-        format.scale = 1
-        let resized = UIGraphicsImageRenderer(size: target, format: format).image { _ in
-            image.draw(in: CGRect(origin: .zero, size: target))
-        }
-        return resized.jpegData(compressionQuality: quality)
+        let targetWidth = Int((width * scale).rounded()), targetHeight = Int((height * scale).rounded())
+        guard let context = CGContext(
+            data: nil, width: targetWidth, height: targetHeight, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ) else { return image.jpegData(compressionQuality: quality) }
+        context.interpolationQuality = .high
+        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: targetWidth, height: targetHeight))
+        guard let scaled = context.makeImage() else { return image.jpegData(compressionQuality: quality) }
+        return UIImage(cgImage: scaled, scale: 1, orientation: image.imageOrientation).jpegData(compressionQuality: quality)
     }
 
     /// Re-encodes JPEG data smaller (e.g. a transcript thumbnail).

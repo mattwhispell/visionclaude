@@ -33,6 +33,7 @@ class SessionViewModel: ObservableObject {
             speechManager.setVoice(config.elevenLabsVoiceId)
             speechManager.setPauseThreshold(config.speechPauseThreshold)
             rayBanManager.wantsGlassesSpeech = config.glassesSpeechEnabled
+            Earcons.shared.isEnabled = config.soundCuesEnabled
             if !config.wakeWordEnabled { handsFree = false }
             config.save()
         }
@@ -44,6 +45,7 @@ class SessionViewModel: ObservableObject {
     }
     @Published var frameSourceStatus: FrameSourceStatus = .disconnected
     @Published var rayBanFrame: UIImage?
+    @Published private(set) var glassesBattery: Int?
 
     // Mode system
     @Published var modeManager = ModeManager()
@@ -83,6 +85,7 @@ class SessionViewModel: ObservableObject {
         setupCodeDetection()
         setupGlassesTriggers()
         rayBanManager.wantsGlassesSpeech = config.glassesSpeechEnabled
+        Earcons.shared.isEnabled = config.soundCuesEnabled
         rayBanManager.startMonitoringRegistration()
         startListenerWatchdog()
         speechManager.configureElevenLabs(
@@ -94,6 +97,10 @@ class SessionViewModel: ObservableObject {
         rayBanManager.$latestImage
             .receive(on: RunLoop.main)
             .assign(to: &$rayBanFrame)
+
+        rayBanManager.$batteryLevel
+            .receive(on: RunLoop.main)
+            .assign(to: &$glassesBattery)
 
         // Forward Ray-Ban connection status
         rayBanManager.$connectionStatus
@@ -187,6 +194,7 @@ class SessionViewModel: ObservableObject {
 
         if isListeningNow { stopListening() }
         state = .speaking
+        if !announce { Earcons.shared.play(.reply) }
         if let url = reply.audioURL {
             // Server-made (ElevenLabs) audio: a per-host tone stands in for the spoken name.
             if announce { playHostTone(for: host) }
@@ -419,8 +427,8 @@ class SessionViewModel: ObservableObject {
         guard isConnected, state != .thinking else { return }
         if speechManager.isSpeaking { speechManager.stopSpeaking() }
         openFollowUpWindow()
-        if activeFrameSource == .rayBan { rayBanManager.warmUpCamera() }
-        AudioServicesPlaySystemSound(1113) // "begin listening" tick, played on the glasses
+        if activeFrameSource == .rayBan && cameraLikelyNeeded(nil) { rayBanManager.warmUpCamera() }
+        Earcons.shared.play(.listening) // played on the glasses
         startListening()
     }
 
@@ -533,9 +541,20 @@ class SessionViewModel: ObservableObject {
         if isFinal { utteranceEnded(trimmed) }
     }
 
-    /// Start the camera as soon as speech looks like it's for Claude.
+    /// Whether this question will probably want a snapshot (so the camera is worth warming up).
+    private func cameraLikelyNeeded(_ partial: String?) -> Bool {
+        switch config.snapshotMode {
+        case .never: return false
+        case .always: return true
+        case .auto:
+            return SnapshotPolicy.cameraModeIds.contains(modeManager.activeMode.id)
+                || (partial.map(SnapshotPolicy.looksVisual) ?? false)
+        }
+    }
+
+    /// Start the camera as soon as speech looks like it's for Claude (and wants a picture).
     private func warmCameraIfAddressed(_ partial: String) {
-        guard activeFrameSource == .rayBan, !partial.isEmpty else { return }
+        guard activeFrameSource == .rayBan, !partial.isEmpty, cameraLikelyNeeded(partial) else { return }
         let started = utteranceStartedAt ?? Date()
         if !config.wakeWordEnabled || started < followUpUntil || matchesWakeWord(partial) {
             rayBanManager.warmUpCamera()
@@ -595,10 +614,9 @@ class SessionViewModel: ObservableObject {
     /// Speech that *starts* before this time is sent without the wake word: after a
     /// double-tap, right after Claude finishes answering, or after a bare "Hey Claude".
     private var followUpUntil: Date = .distantPast
-    private let followUpWindow: TimeInterval = 10
 
     private func openFollowUpWindow() {
-        followUpUntil = Date().addingTimeInterval(followUpWindow)
+        followUpUntil = Date().addingTimeInterval(config.followUpWindow)
     }
 
     private func matchesWakeWord(_ text: String) -> Bool {
@@ -696,28 +714,30 @@ class SessionViewModel: ObservableObject {
         guard hostManager.isConnected(host.id) else {
             isProcessing = false
             bridge.reconnectIfNeeded()
+            rayBanManager.coolDownCamera()
             transcript.append(TranscriptMessage(role: .user, text: text, hostName: host.name))
+            Earcons.shared.play(.error)
             speakNotice("\(host.spokenName) is offline. Is its VisionClaude window open?")
             return
         }
         state = .thinking
 
-        // Grab a frame
+        // Grab a frame, if this question wants one (Settings → Snapshots).
         var image: Data?
-        let source: String
+        let source = activeFrameSource == .rayBan ? "rayban" : "iphone"
         if let reuse {
             image = reuse.image
-            source = reuse.source
-        } else {
+        } else if SnapshotPolicy.wantsSnapshot(question: text, modeId: modeManager.activeMode.id, setting: config.snapshotMode) {
             switch activeFrameSource {
             case .iPhone:
                 image = cameraManager.consumeFrame()
-                source = "iphone"
             case .rayBan:
                 // The camera is off between questions; this grabs one fresh frame.
                 image = await rayBanManager.takeSnapshot()
-                source = "rayban"
             }
+        } else {
+            rayBanManager.coolDownCamera()
+            print("[Session] No snapshot for this question (\(config.snapshotMode.label))")
         }
 
         let thumbnail = image.flatMap { ImageScaling.jpeg($0, maxDimension: 160, quality: 0.6) }
@@ -747,16 +767,24 @@ class SessionViewModel: ObservableObject {
         lastQuestionHostId = host.id
         lastQuestionAt = Date()
         pendingHostId = host.id
+        Earcons.shared.play(.sent)
         startWaitTimeout(for: host)
         // Reply comes back via onReply — isProcessing stays true until then.
     }
 
-    /// Long jobs: after a while stop blocking new questions. The answer is still read out
-    /// whenever it arrives.
+    /// While waiting: a soft tick every few seconds after the first 3 s, so silence doesn't
+    /// feel like a dropped question. After 90 s, stop blocking new questions (long jobs);
+    /// the answer is still read out whenever it arrives.
     private func startWaitTimeout(for host: HostConfig) {
         waitTimeoutTask?.cancel()
         waitTimeoutTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 90_000_000_000)
+            let started = Date()
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            while !Task.isCancelled, Date().timeIntervalSince(started) < 90 {
+                guard let self, self.isProcessing, self.pendingHostId == host.id else { return }
+                if self.state == .thinking && !self.speechManager.isSpeaking { Earcons.shared.play(.thinking) }
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+            }
             guard let self, !Task.isCancelled, self.isProcessing, self.pendingHostId == host.id else { return }
             self.isProcessing = false
             self.pendingHostId = nil

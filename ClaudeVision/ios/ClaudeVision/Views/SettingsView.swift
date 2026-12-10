@@ -322,15 +322,34 @@ struct SettingsView: View {
 
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 14) {
-                    settingIcon("timer", color: .purple)
-                    Text("Frame Interval")
+                    settingIcon("photo.on.rectangle", color: .purple)
+                    Text("Snapshots")
                     Spacer()
-                    Text("\(config.videoFrameInterval, specifier: "%.1f")s")
-                        .font(.subheadline.monospacedDigit())
-                        .foregroundStyle(.secondary)
                 }
-                Slider(value: $config.videoFrameInterval, in: 0.5...5.0, step: 0.5)
-                    .tint(accentColor)
+                Picker("Snapshots", selection: $config.snapshotMode) {
+                    ForEach(SnapshotMode.allCases) { mode in
+                        Text(mode.label).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                Text(snapshotModeHint)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            if activeFrameSource == .iPhone {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 14) {
+                        settingIcon("timer", color: .purple)
+                        Text("Frame Interval")
+                        Spacer()
+                        Text("\(config.videoFrameInterval, specifier: "%.1f")s")
+                            .font(.subheadline.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    Slider(value: $config.videoFrameInterval, in: 0.5...5.0, step: 0.5)
+                        .tint(accentColor)
+                }
             }
 
             VStack(alignment: .leading, spacing: 8) {
@@ -350,7 +369,15 @@ struct SettingsView: View {
                 .textCase(nil)
                 .font(.subheadline.weight(.semibold))
         } footer: {
-            Text("Choose between the iPhone camera or Meta Ray-Ban glasses for the video feed. Adjust capture rate and quality to balance performance.")
+            Text("Choose the iPhone camera or the Meta Ray-Ban glasses. The glasses camera only turns on for a moment to take each snapshot.")
+        }
+    }
+
+    private var snapshotModeHint: String {
+        switch config.snapshotMode {
+        case .always: return "A picture goes with every question."
+        case .auto: return "A picture only when the question sounds visual (\"what's this\", \"read the label\") or a camera mode like Mechanic is on. Saves glasses battery."
+        case .never: return "Voice only; the camera stays off."
         }
     }
 
@@ -373,7 +400,7 @@ struct SettingsView: View {
                     Text(rayBanManager.glassesName)
                         .font(.body)
                     if activeFrameSource == .rayBan {
-                        Text("Stream: \(frameSourceStatus.label)")
+                        Text("Status: \(frameSourceStatus.label)")
                             .font(.caption)
                             .foregroundStyle(frameSourceStatus.isConnected ? .green : accentColor)
                         if rayBanManager.isRunning {
@@ -453,10 +480,10 @@ struct SettingsView: View {
                 if !rayBanManager.isRegistered {
                     Text("Tap 'Connect Glasses via Meta AI' to register. This will open the Meta AI app for approval.")
                 } else {
-                    Text("Registered but stream not active. Make sure glasses are powered on with hinges open, and Developer Mode is enabled.")
+                    Text("Registered but not connected. Make sure the glasses are on, unfolded, connected in the Meta AI app, and Developer Mode is enabled.")
                 }
             } else {
-                Text("Pair your Meta Ray-Ban smart glasses to use their camera as a live video source.")
+                Text("Pair your Meta Ray-Ban glasses to ask hands-free: double-tap the touchpad, then talk. The camera takes a snapshot only when a question needs one.")
             }
         }
     }
@@ -477,6 +504,35 @@ struct SettingsView: View {
                 Slider(value: $config.speechPauseThreshold, in: 0.5...3.0, step: 0.5)
                     .tint(accentColor)
             }
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 14) {
+                    settingIcon("bubble.left.and.bubble.right", color: .green)
+                    Text("Follow-up Window")
+                    Spacer()
+                    Text("\(Int(config.followUpWindow))s")
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                Slider(value: $config.followUpWindow, in: 5...30, step: 1)
+                    .tint(accentColor)
+                Text("After a reply or a double-tap, how long you can just talk without \"Hey Claude\".")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Toggle(isOn: $config.soundCuesEnabled) {
+                HStack(spacing: 14) {
+                    settingIcon("speaker.wave.1", color: .green)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Sound Cues")
+                        Text("Quiet sounds for listening, sent, reply and errors, and a soft tick while Claude thinks.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .tint(accentColor)
 
             Toggle(isOn: $config.wakeWordEnabled) {
                 HStack(spacing: 14) {
