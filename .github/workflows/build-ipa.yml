@@ -13,14 +13,14 @@ jobs:
   build:
     runs-on: macos-26
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Generate Xcode project
         working-directory: ClaudeVision/ios
         run: |
-          # App code uses StreamSession, which the Meta toolkit renamed in 0.7.0
-          sed -i '' 's/from: "0.5.0"/exactVersion: "0.6.0"/' project.yml
-          grep -q 'exactVersion: "0.6.0"' project.yml
+          # App code uses StreamSession, which the Meta toolkit changed in 0.6.0 (init) and 0.7.0 (rename)
+          sed -i '' 's/from: "0.5.0"/exactVersion: "0.5.0"/' project.yml
+          grep -q 'exactVersion: "0.5.0"' project.yml
           brew install xcodegen
           xcodegen generate
 
@@ -44,7 +44,7 @@ jobs:
           cp -R build/Build/Products/Release-iphoneos/ClaudeVision.app Payload/
           zip -qr ClaudeVision.ipa Payload
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: ClaudeVision-ipa
           path: ClaudeVision/ios/ClaudeVision.ipa
