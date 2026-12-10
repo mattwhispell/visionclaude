@@ -1,0 +1,41 @@
+# Builds an unsigned VisionClaude .ipa for sideloading (Sideloadly signs it).
+# Put this file at .github/workflows/build-ipa.yml in your fork.
+name: Build unsigned IPA
+
+on: workflow_dispatch
+
+jobs:
+  build:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate Xcode project
+        working-directory: ClaudeVision/ios
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Build (no code signing)
+        working-directory: ClaudeVision/ios
+        run: |
+          xcodebuild build \
+            -project ClaudeVision.xcodeproj \
+            -scheme ClaudeVision \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+
+      - name: Package .ipa
+        working-directory: ClaudeVision/ios
+        run: |
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/ClaudeVision.app Payload/
+          zip -qr ClaudeVision.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ClaudeVision-ipa
+          path: ClaudeVision/ios/ClaudeVision.ipa
