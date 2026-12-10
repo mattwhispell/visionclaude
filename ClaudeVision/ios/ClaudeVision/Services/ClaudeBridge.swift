@@ -28,6 +28,7 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
     private var reconnectAttempts = 0
     private let maxReconnectAttempts = 5
     private var isManualDisconnect = false
+    private var reconnectPending = false
     private var pingTimer: Timer?
 
     init(config: ClaudeConfig) {
@@ -44,6 +45,14 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
     func connectWebSocket() {
         isManualDisconnect = false
         reconnectAttempts = 0
+        openSocket()
+    }
+
+    /// Opens a fresh socket, closing the previous one first. Every live socket gets its own
+    /// copy of each reply from the server, so a leftover socket means duplicate replies.
+    private func openSocket() {
+        reconnectPending = false
+        closeSocket()
 
         let wsURL = config.wsURL
         print("[Bridge] Connecting WebSocket to \(wsURL)")
@@ -57,22 +66,30 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
         let task = session.webSocketTask(with: request)
         self.webSocket = task
         task.resume()
-        receiveMessage()
+        receiveMessage(on: task)
+    }
+
+    private func closeSocket() {
+        webSocket?.cancel(with: .goingAway, reason: nil)
+        webSocket = nil
+        urlSession?.finishTasksAndInvalidate()
+        urlSession = nil
     }
 
     func disconnect() {
         isManualDisconnect = true
         pingTimer?.invalidate()
         pingTimer = nil
-        webSocket?.cancel(with: .goingAway, reason: nil)
-        webSocket = nil
+        closeSocket()
         isConnected = false
         onDisconnect?()
     }
 
-    private func receiveMessage() {
-        webSocket?.receive { [weak self] result in
+    private func receiveMessage(on task: URLSessionWebSocketTask) {
+        task.receive { [weak self] result in
             guard let self else { return }
+            // Ignore anything from a socket that has since been replaced.
+            guard task === self.webSocket else { return }
             switch result {
             case .success(let message):
                 switch message {
@@ -85,7 +102,7 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
                 @unknown default:
                     break
                 }
-                self.receiveMessage() // Keep listening
+                self.receiveMessage(on: task) // Keep listening on this socket
             case .failure(let error):
                 print("[Bridge] WebSocket receive error: \(error)")
                 DispatchQueue.main.async {
@@ -238,15 +255,19 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
     // MARK: - Reconnection
 
     private func attemptReconnect() {
+        // A dropped socket reports both a receive failure and a close; reconnect only once.
+        guard !reconnectPending else { return }
         guard !isManualDisconnect, reconnectAttempts < maxReconnectAttempts else {
             print("[Bridge] Giving up reconnection after \(reconnectAttempts) attempts")
             return
         }
+        reconnectPending = true
         reconnectAttempts += 1
         let delay = min(Double(reconnectAttempts) * 2.0, 10.0)
         print("[Bridge] Reconnecting in \(delay)s (attempt \(reconnectAttempts))")
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-            self?.connectWebSocket()
+            guard let self, self.reconnectPending, !self.isManualDisconnect else { return }
+            self.openSocket()
         }
     }
 
@@ -270,8 +291,9 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
     func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {
         print("[Bridge] WebSocket closed: \(closeCode)")
         DispatchQueue.main.async { [weak self] in
-            self?.isConnected = false
-            self?.attemptReconnect()
+            guard let self, webSocketTask === self.webSocket else { return }
+            self.isConnected = false
+            self.attemptReconnect()
         }
     }
 

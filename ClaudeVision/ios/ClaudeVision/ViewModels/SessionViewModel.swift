@@ -284,7 +284,7 @@ class SessionViewModel: ObservableObject {
         }
     }
 
-    func startListening() {
+    func startListening(isRetry: Bool = false) {
         if speechManager.isSpeaking {
             speechManager.stopSpeaking()
         }
@@ -293,6 +293,15 @@ class SessionViewModel: ObservableObject {
             state = .listening
             errorMessage = nil
         } catch {
+            // The audio engine can fail while the Bluetooth route (glasses) is still switching
+            // after playback; one retry shortly after usually succeeds.
+            guard isRetry else {
+                print("[Session] Mic start failed, retrying: \(error)")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                    self?.startListening(isRetry: true)
+                }
+                return
+            }
             errorMessage = "Mic: \(error.localizedDescription)"
         }
     }
