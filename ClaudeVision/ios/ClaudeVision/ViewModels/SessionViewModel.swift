@@ -105,6 +105,17 @@ class SessionViewModel: ObservableObject {
             .receive(on: RunLoop.main)
             .assign(to: &$glassesBattery)
 
+        // Glasses taken off / put back on (only matters when they're the source).
+        rayBanManager.$isWorn
+            .removeDuplicates()
+            .dropFirst()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] worn in
+                guard let self, self.activeFrameSource == .rayBan else { return }
+                worn ? self.glassesPutOn() : self.glassesTakenOff()
+            }
+            .store(in: &cancellables)
+
         // Forward Ray-Ban connection status
         rayBanManager.$connectionStatus
             .receive(on: RunLoop.main)
@@ -184,6 +195,35 @@ class SessionViewModel: ObservableObject {
         speakNotice("Added \(host.spokenName).")
     }
 
+    // MARK: - Glasses off / on
+
+    /// Replies that came in while the glasses were off: the latest is read out when they go back on.
+    private var missedWhileOff: (host: HostConfig, reply: ChannelReply)?
+
+    private var glassesOff: Bool { activeFrameSource == .rayBan && !rayBanManager.isWorn }
+
+    private func glassesTakenOff() {
+        print("[Session] Glasses off — pausing")
+        if speechManager.isSpeaking { speechManager.stopSpeaking() }
+        stopListening()
+        followUpUntil = .distantPast
+        rayBanManager.coolDownCamera()
+        if state == .listening || state == .speaking { state = isConnected ? .idle : .disconnected }
+    }
+
+    private func glassesPutOn() {
+        guard let missed = missedWhileOff else { return }
+        missedWhileOff = nil
+        print("[Session] Glasses on — reading the reply that came in meanwhile")
+        let spoken = SpokenText.clean(missed.reply.spokenText)
+        let from = hasMultipleHosts ? "\(missed.host.spokenName) replied" : "Claude replied"
+        if isListeningNow { stopListening() }
+        state = .speaking
+        speechManager.preferHighQualityOutput = usesGlassesSpeech
+        speechManager.speak("While your glasses were off, \(from): \(spoken)")
+        observeSpeechCompletion()
+    }
+
     private func handleReply(from host: HostConfig, reply: ChannelReply) {
         let multi = hasMultipleHosts
         transcript.append(TranscriptMessage(role: .assistant, text: reply.text, hostName: multi ? host.name : nil))
@@ -200,6 +240,13 @@ class SessionViewModel: ObservableObject {
         let announce = multi && expected != host.id
         lastAnsweringHostId = host.id
         Task { await hostManager.refreshContext(host.id) }
+
+        // Nobody's wearing the glasses: keep it for when they're back on (it's in the transcript).
+        if glassesOff {
+            missedWhileOff = (host, reply)
+            state = isConnected ? .idle : .disconnected
+            return
+        }
 
         if isListeningNow { stopListening() }
         state = .speaking
@@ -362,6 +409,7 @@ class SessionViewModel: ObservableObject {
         pendingHostId = nil
         waitTimeoutTask?.cancel()
         clearApproval()
+        missedWhileOff = nil
         frameSourceStatus = .disconnected
         state = .disconnected
     }
