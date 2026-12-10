@@ -77,6 +77,8 @@ class SessionViewModel: ObservableObject {
     /// The host we're waiting on for an answer.
     private var pendingHostId: UUID?
     private var waitTimeoutTask: Task<Void, Never>?
+    /// The mode whose full instructions each host's session has already been sent.
+    private var modePromptSentTo: [UUID: String] = [:]
 
     var hasMultipleHosts: Bool { config.hosts.count > 1 }
 
@@ -129,8 +131,11 @@ class SessionViewModel: ObservableObject {
         hostManager.$connectedIds
             .receive(on: RunLoop.main)
             .sink { [weak self] ids in
-                self?.connectedHostIds = ids
-                self?.isConnected = !ids.isEmpty
+                guard let self else { return }
+                self.connectedHostIds = ids
+                self.isConnected = !ids.isEmpty
+                // A host that dropped may come back as a fresh session: send it the mode again.
+                self.modePromptSentTo = self.modePromptSentTo.filter { ids.contains($0.key) }
             }
             .store(in: &cancellables)
 
@@ -857,10 +862,15 @@ class SessionViewModel: ObservableObject {
         transcript.append(TranscriptMessage(role: .user, text: text,
                                             hostName: hasMultipleHosts ? host.name : nil, thumbnail: thumbnail))
 
-        // Prepend mode system prompt as context, and the project folder when routing found one.
-        let modeContext = modeManager.activeMode.systemPrompt
+        // Mode instructions: in full the first time this host's session sees the mode (or after a
+        // reconnect), then just the tag — the session keeps its context, so resending costs tokens.
+        let mode = modeManager.activeMode
+        let modeLine = modePromptSentTo[host.id] == mode.id
+            ? "[Mode: \(mode.name)]"
+            : "[Mode: \(mode.name)] \(mode.systemPrompt)"
+        modePromptSentTo[host.id] = mode.id
         let projectLine = projectPath.map { "[Context: working in \($0)]\n" } ?? ""
-        let fullText = "\(projectLine)[Mode: \(modeManager.activeMode.name)] \(modeContext)\n\nUser: \(text)"
+        let fullText = "\(projectLine)\(modeLine)\n\nUser: \(text)"
 
         if let imageData = image, imageData.count > 100_000 {
             // Large images: use HTTP multipart (avoids base64 bloat)
@@ -932,6 +942,7 @@ class SessionViewModel: ObservableObject {
 
     func resetConversation() async {
         transcript.removeAll()
+        modePromptSentTo.removeAll()
         lastQuestion = nil
         lastQuestionHostId = nil
         lastQuestionAt = nil
