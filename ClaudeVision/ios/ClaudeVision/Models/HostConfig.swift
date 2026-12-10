@@ -43,8 +43,28 @@ struct HostConfig: Codable, Identifiable, Equatable, Hashable {
         return request
     }
 
-    /// "Laptop" → "the laptop" in speech; short or capitalised names (PC, Mac, Beast) stay as they are.
+    /// The name as spoken in notices ("Laptop is offline").
     var spokenName: String { name.isEmpty ? host : name }
+
+    /// Reads a `claudevision://add-host?name=…&host=…&port=…&token=…` link (shown by
+    /// setup-host.ps1). Nil if it isn't one or has no address.
+    static func fromAddHostLink(_ url: URL) -> HostConfig? {
+        guard url.scheme?.lowercased() == "claudevision", url.host?.lowercased() == "add-host",
+              let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else { return nil }
+        func value(_ key: String) -> String? {
+            items.first { $0.name == key }?.value?.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard let address = value("host"), !address.isEmpty else { return nil }
+        let port = value("port").flatMap(Int.init) ?? defaultPort
+        guard (1...65535).contains(port) else { return nil }
+        let name = value("name").flatMap { $0.isEmpty ? nil : $0 } ?? address
+        return HostConfig(name: name, host: address, port: port, token: value("token") ?? "")
+    }
+}
+
+extension Notification.Name {
+    /// Posted with the add-host `URL` as object when the app opens such a link.
+    static let addHostLink = Notification.Name("VisionClaude.addHostLink")
 }
 
 /// What a host's Claude Code sessions have been working on lately (served at GET /context,

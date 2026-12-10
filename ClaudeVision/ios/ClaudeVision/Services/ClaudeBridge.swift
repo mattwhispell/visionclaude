@@ -16,7 +16,7 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
     }
 
     // Callbacks
-    var onReply: ((String, String?) -> Void)?    // (text, audioURL?)
+    var onReply: ((ChannelReply) -> Void)?
     var onStatus: ((String) -> Void)?
     var onThinking: ((String) -> Void)?
     var onDisconnect: (() -> Void)?
@@ -152,9 +152,10 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
 
             case "reply":
                 let replyText = json["text"] as? String ?? ""
-                let fullAudioUrl = (json["audio_url"] as? String).flatMap { self.host.fileURL($0)?.absoluteString }
+                let speak = (json["speak"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                let fullAudioUrl = (json["audio_url"] as? String).flatMap { self.host.fileURL($0) }
                 print("[Bridge] \(self.host.name) reply: \(replyText.prefix(80))...")
-                self.onReply?(replyText, fullAudioUrl)
+                self.onReply?(ChannelReply(text: replyText, speak: speak, audioURL: fullAudioUrl))
 
             case "thinking":
                 let thinkText = json["text"] as? String ?? ""
@@ -322,6 +323,18 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
     func resetConversation() {
         conversationId = nil
     }
+}
+
+/// One reply from Claude through the channel.
+struct ChannelReply {
+    /// Full answer, shown in the transcript.
+    var text: String
+    /// Short spoken version, when Claude gave one (read aloud instead of `text`).
+    var speak: String?
+    /// Server-made TTS audio (ElevenLabs on the host), already of the spoken version.
+    var audioURL: URL?
+
+    var spokenText: String { speak ?? text }
 }
 
 enum ClaudeBridgeError: LocalizedError {

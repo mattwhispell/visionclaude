@@ -83,7 +83,7 @@ function unauthorized(): Response {
 
 // ── Types ───────────────────────────────────────────────────────────────────
 type WireOut =
-  | { type: 'reply'; id: string; text: string; audio_url?: string }
+  | { type: 'reply'; id: string; text: string; speak?: string; audio_url?: string }
   | { type: 'status'; status: string }
   | { type: 'thinking'; text: string }
 
@@ -165,7 +165,10 @@ const mcp = new Server(
       '- Be conversational — the user is wearing glasses or holding a phone, speak naturally.',
       '',
       'Reply ONLY through the reply tool — your transcript output never reaches the iOS app.',
-      'Keep replies concise (1-3 sentences) for voice responses unless asked for detail.',
+      'Replies are read aloud through the glasses. Keep them concise (1-3 sentences) unless asked for detail.',
+      'When the full answer is longer (code, lists, steps, paths), put it in `text` and also pass `speak`:',
+      'a 1-3 sentence spoken summary with no markdown, code or URLs. Only `speak` is read aloud; `text` is shown on the phone.',
+      'If a message starts with [Context: working in <folder>], the user is asking about that project.',
       `The iOS app connects via WebSocket at ws://localhost:${PORT}/ws.`,
     ].join('\n'),
   },
@@ -176,11 +179,12 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
   tools: [
     {
       name: 'reply',
-      description: 'Send a text reply to the VisionClaude iOS app. If ElevenLabs is configured, TTS audio is generated automatically.',
+      description: 'Send a reply to the VisionClaude iOS app. It is read aloud (speak if given, otherwise text). If ElevenLabs is configured, TTS audio is generated automatically.',
       inputSchema: {
         type: 'object',
         properties: {
-          text: { type: 'string', description: 'The reply text' },
+          text: { type: 'string', description: 'The full reply, shown in the app transcript' },
+          speak: { type: 'string', description: 'Optional short spoken version (1-3 plain sentences, no markdown or code). Read aloud instead of text.' },
           reply_to: { type: 'string', description: 'Message ID to reply to (optional)' },
           files: { type: 'array', items: { type: 'string' }, description: 'File paths to attach' },
         },
@@ -208,10 +212,11 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
     switch (req.params.name) {
       case 'reply': {
         const text = args.text as string
+        const speak = typeof args.speak === 'string' && args.speak.trim() ? args.speak.trim() : undefined
         const id = nextId()
 
-        // Generate TTS audio in parallel
-        const audioPromise = generateTTS(text)
+        // Generate TTS audio in parallel (of the spoken version)
+        const audioPromise = generateTTS(speak ?? text)
 
         // Handle file attachments
         const files = (args.files as string[] | undefined) ?? []
@@ -223,7 +228,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
         }
 
         const audioUrl = await audioPromise
-        broadcast({ type: 'reply', id, text, audio_url: audioUrl })
+        broadcast({ type: 'reply', id, text, speak, audio_url: audioUrl })
         logActivity({ ts: new Date().toISOString(), direction: 'out', source: 'claude', text: text.slice(0, 100) })
         log(`→ reply: ${text.slice(0, 80)}${text.length > 80 ? '...' : ''}`)
 

@@ -14,8 +14,8 @@ final class HostManager: ObservableObject {
     /// Each host's recent-activity note (GET /context), for routing.
     @Published private(set) var contexts: [UUID: HostContext] = [:]
 
-    /// A reply arrived: (host, text, audio URL).
-    var onReply: ((HostConfig, String, String?) -> Void)?
+    /// A reply arrived from a host.
+    var onReply: ((HostConfig, ChannelReply) -> Void)?
     /// The first host connected (nothing was connected before).
     var onFirstConnection: (() -> Void)?
     /// The last connected host dropped.
@@ -74,9 +74,9 @@ final class HostManager: ObservableObject {
     private func addBridge(for host: HostConfig) {
         let bridge = ClaudeBridge(host: host)
         let id = host.id
-        bridge.onReply = { [weak self] text, audioURL in
+        bridge.onReply = { [weak self] reply in
             guard let self, let host = self.host(id: id) else { return }
-            self.onReply?(host, text, audioURL)
+            self.onReply?(host, reply)
         }
         bridgeSubscriptions[id] = bridge.$isConnected
             .removeDuplicates()

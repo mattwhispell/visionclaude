@@ -24,6 +24,11 @@ struct ClaudeVisionApp: App {
                     if phase == .background { SettingsBackup.saveToKeychain() }
                 }
                 .onOpenURL { url in
+                    // "Add this computer" link from setup-host.ps1 (ContentView asks first).
+                    if HostConfig.fromAddHostLink(url) != nil {
+                        NotificationCenter.default.post(name: .addHostLink, object: url)
+                        return
+                    }
                     // Handle Meta AI callback after registration/permission
                     guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
                           components.queryItems?.contains(where: { $0.name == "metaWearablesAction" }) == true

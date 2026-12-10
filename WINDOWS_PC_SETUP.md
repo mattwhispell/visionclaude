@@ -1,60 +1,84 @@
-# Handoff: set up the VisionClaude channel server on this Windows PC
+# Set up a Windows computer as a VisionClaude host
 
-For a Claude Code agent running on the home PC. The user will open Claude Code here and say "follow WINDOWS_PC_SETUP.md".
+A **host** is a computer running the VisionClaude channel: a Claude Code session the iPhone app and
+Meta Ray-Ban glasses talk to. The app connects to every host at once (Settings → Hosts), so you can
+have the always-on PC and a laptop and pick by voice ("switch to the laptop", "on the PC, …").
 
-## Goal
+How it works: iPhone app → WebSocket on port `18790` → `ClaudeVision/channel/server.ts` (an MCP
+channel run by Bun) → the Claude Code session that loaded it, using your **Claude subscription**,
+not API credits.
 
-Run the VisionClaude **channel server** on this always-on Windows PC so the user's iPhone app and Meta Ray-Ban glasses can reach Claude Code from anywhere, using the user's **Claude subscription**, not API credits.
+## Quick setup (one command)
 
-How it works: iPhone app → WebSocket on port `18790` → `ClaudeVision/channel/server.ts` (an MCP channel run by Bun) → the Claude Code session that loaded it.
-
-## Already done (on the laptop)
-
-- The user's fork `https://github.com/mattwhispell/visionclaude` builds the iOS app with `.github/workflows/build-ipa.yml`. The Meta glasses toolkit was first pinned to 0.5.0, but current glasses (firmware 130+, Meta AI 302+) never showed up as a device with it, so `RayBanManager.swift` was ported to toolkit 1.1.1 (session → camera → stream over Wi-Fi). That needs the Hotspot Configuration and Wi-Fi Info entitlements, which the workflow embeds with an ad-hoc signature before Sideloadly re-signs. The app is sideloaded with Sideloadly. **Nothing iOS-related needs doing here.**
-- On branch `windows-pc-setup`, `ClaudeVision/channel/server.ts` was patched: the last line called the macOS-only `open` command to open the dashboard, which would crash on Windows. It now skips that call on Windows.
-- The user has a Meta developer account and Developer Mode on in the Meta AI app.
-
-## Steps
-
-Ask the user before installing anything or changing system settings. Use PowerShell.
-
-1. **Prerequisites.** Check `git --version` and `bun --version`. If either is missing, offer to install it:
-   - Git: `winget install Git.Git`
-   - Bun: `powershell -c "irm bun.sh/install.ps1 | iex"` (reopen the shell afterwards)
-2. **Subscription, not API billing.** `$env:ANTHROPIC_API_KEY` must be empty, both in this session and in the user/system environment variables. If it is set, tell the user: Claude Code would use that key and bill API credits. Offer to remove it. Claude Code must be logged in with the user's claude.ai account; `/status` inside Claude Code shows which.
-3. **Clone the fork.**
+1. Install Git if needed (`winget install Git.Git`), then clone the repo somewhere permanent:
    ```powershell
-   git clone -b windows-pc-setup https://github.com/mattwhispell/visionclaude C:\visionclaude
-   cd C:\visionclaude\ClaudeVision\channel; bun install
+   git clone https://github.com/mattwhispell/visionclaude "$HOME\Desktop\VisionClaude\visionclaude"
    ```
-   Confirm that the last line of `server.ts` starts with `if (process.platform !== 'win32')`.
-4. **Smoke test the server alone.** Run `bun C:\visionclaude\ClaudeVision\channel\server.ts` in the background. It waits on stdin for MCP, which is fine. Then check:
-   - `Invoke-RestMethod http://localhost:18790/health` answers.
-   - `%USERPROFILE%\.claude\channels\visionclaude\.channel-token` exists.
-
-   Stop the process afterwards. If Windows Firewall prompts for Bun, the user should allow **Private networks**.
-5. **Session folder.** Create `C:\visionclaude-session\.mcp.json`:
-   ```json
-   {"mcpServers":{"visionclaude":{"command":"bun","args":["C:/visionclaude/ClaudeVision/channel/server.ts"]}}}
-   ```
-   Do not use the repo's own `ClaudeVision/channel/.mcp.json`. It relies on `${CLAUDE_PLUGIN_ROOT}` and is only meant for plugin installs.
-6. **Tailscale.** This lets the phone reach the PC away from home Wi-Fi. If Tailscale isn't installed, offer `winget install Tailscale.Tailscale`. The user signs in themselves, with the same account as on their iPhone. Get the PC's `100.x.y.z` address with `tailscale ip -4`.
-7. **Stay awake.** The PC must not sleep while in use. Offer to set sleep on AC power to Never with `powercfg /change standby-timeout-ac 0`, and ask first.
-8. **Start the channel.** You can't do this step from inside your own session; the user runs it in a new PowerShell window and leaves it open:
+2. Run the setup script and answer its questions:
    ```powershell
-   cd C:\visionclaude-session; claude --dangerously-load-development-channels "server:visionclaude"
+   powershell -ExecutionPolicy Bypass -File "$HOME\Desktop\VisionClaude\visionclaude\ClaudeVision\channel\setup-host.ps1" -Name Laptop
    ```
-   The user approves the folder trust and the `visionclaude` MCP server when asked. The dashboard is at http://localhost:18790.
-9. **Hand back to the user.** Give them the three values to enter in the iPhone app's Settings:
-   - the Tailscale IP
-   - port `18790`
-   - the channel token (from the file in step 4)
+   It:
+   - checks for **Bun** and **Claude Code** (the command-line tool; the desktop app alone can't load
+     channels) and offers to install them with their official installers;
+   - runs `bun install` for the server;
+   - creates the session folder `…\VisionClaude\visionclaude-session` with `.mcp.json` and
+     `start-visionclaude.ps1`, plus a **VisionClaude** desktop shortcut;
+   - prints the Tailscale name/IP, the port and where the channel token lives;
+   - optionally installs the **activity hook** (see below);
+   - optionally shows a `claudevision://add-host?…` link and QR code for the app. Scan the QR code
+     with the iPhone camera and confirm. It contains the token, so it's only shown on screen.
 
-   Tell them to tap Connect, then "Connect Glasses via Meta AI" and switch the camera source to Meta Ray-Ban.
+   Options: `-Name` (what you'll call it by voice), `-SessionDir`, `-Port`, `-InstallHook`,
+   `-NoShortcut`, `-Yes`.
+3. Install **Tailscale** (`winget install Tailscale.Tailscale`) and sign in with the same account as
+   your iPhone, so the phone reaches this computer away from home Wi-Fi.
+4. Double-click the **VisionClaude** shortcut and leave the window open. The first time, Claude Code
+   asks you to sign in (your claude.ai account), trust the folder and approve the `visionclaude`
+   server. If Windows Firewall asks about Bun, allow **Private networks**.
+5. In the app: Settings → Hosts → Add Computer (or scan the QR code). Name, address, port `18790`,
+   and the token from `%USERPROFILE%\.claude\channels\visionclaude\.channel-token`.
+
+## Activity hook (optional, for routing between hosts)
+
+`ClaudeVision/channel/hooks/context-hook.ts` runs from **every** Claude Code session on the
+computer and keeps `~/.claude/channels/visionclaude/context.json`: recent project folders, edited
+files and the first 200 characters of your last 5 prompts. The server serves it at `GET /context`
+(token required). When a question names no host, the app sends it to the computer whose recent
+work matches it.
+
+```powershell
+bun ClaudeVision\channel\hooks\install-context-hook.ts            # install (backs up settings.json)
+bun ClaudeVision\channel\hooks\install-context-hook.ts --remove   # uninstall
+```
+
+It adds `SessionStart`, `UserPromptSubmit` and `PostToolUse` hooks to `~/.claude/settings.json`
+and keeps your other settings. Already-open Claude Code sessions pick it up after a restart.
 
 ## Cautions
 
-- **Permission prompts stall hands-free use.** Claude waits for a click on the PC before using a tool. Suggest allowing specific safe tools in `C:\visionclaude-session\.claude\settings.json`. Do **not** turn on `bypassPermissions` unless the user explicitly asks: then anyone holding the channel token could run commands on this PC.
-- The token is a secret. Don't paste it into anything other than the iPhone app.
-- The app's iMessage feature uses macOS `osascript`, so it won't work on Windows. Ignore it.
-- The project only documents macOS. If something else fails on Windows, fix it in `server.ts` on this branch and tell the user what changed.
+- **Subscription, not API billing:** `ANTHROPIC_API_KEY` must not be set (the setup script warns).
+- **Permission prompts stall hands-free use.** Claude waits for a click on the computer before using
+  a tool. Allow specific safe tools in the session folder's `.claude\settings.json`. Do **not** turn
+  on `bypassPermissions`: anyone holding the channel token could then run commands on the computer.
+- **The token is a secret.** Don't paste it into anything other than the iPhone app.
+- **Sleep:** a host that sleeps is offline. The app falls back to another host and says so.
+- The iMessage feature uses macOS `osascript`, so it doesn't work on Windows.
+- The repo's own `ClaudeVision/channel/.mcp.json` relies on `${CLAUDE_PLUGIN_ROOT}` and is only
+  for plugin installs; the session folder's `.mcp.json` from the script is the one to use.
+
+## Manual setup (what the script does)
+
+1. Install Bun (`powershell -c "irm bun.sh/install.ps1 | iex"`) and Claude Code
+   (`powershell -c "irm https://claude.ai/install.ps1 | iex"`, then add `%USERPROFILE%\.local\bin`
+   to PATH).
+2. `cd ClaudeVision\channel; bun install`
+3. Make a session folder with `.mcp.json` (full paths, forward slashes):
+   ```json
+   {"mcpServers":{"visionclaude":{"command":"C:/Users/<you>/.bun/bin/bun.exe","args":["C:/path/to/visionclaude/ClaudeVision/channel/server.ts"]}}}
+   ```
+4. Start it from that folder and keep the window open:
+   ```powershell
+   claude --dangerously-load-development-channels "server:visionclaude"
+   ```
+   The token is created on first start at `%USERPROFILE%\.claude\channels\visionclaude\.channel-token`.

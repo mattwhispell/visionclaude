@@ -17,6 +17,7 @@ struct ContentView: View {
     @State private var isTextFieldFocused = false
     @State private var showQuickActions = false
     @State private var quickActionsOpacity: Double = 0
+    @State private var pendingHost: HostConfig?
 
     var body: some View {
         ZStack {
@@ -128,6 +129,22 @@ struct ContentView: View {
                 onConnect: { Task { await viewModel.connect() } },
                 onConnectGlasses: { Task { await viewModel.connectGlasses() } }
             )
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .addHostLink)) { note in
+            if let url = note.object as? URL { pendingHost = HostConfig.fromAddHostLink(url) }
+        }
+        .alert(
+            "Add \(pendingHost?.name ?? "computer")?",
+            isPresented: Binding(get: { pendingHost != nil }, set: { if !$0 { pendingHost = nil } }),
+            presenting: pendingHost
+        ) { host in
+            Button("Add") {
+                viewModel.addOrUpdateHost(host)
+                pendingHost = nil
+            }
+            Button("Cancel", role: .cancel) { pendingHost = nil }
+        } message: { host in
+            Text("VisionClaude will send your questions and camera snapshots to \(host.host):\(String(host.port)). Only add computers you set up yourself.")
         }
         .onTapGesture {
             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)

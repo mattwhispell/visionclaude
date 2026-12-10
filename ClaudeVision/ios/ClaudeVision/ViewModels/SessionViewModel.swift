@@ -121,8 +121,8 @@ class SessionViewModel: ObservableObject {
     // MARK: - Host Callbacks
 
     private func setupHostCallbacks() {
-        hostManager.onReply = { [weak self] host, text, audioUrl in
-            Task { @MainActor [weak self] in self?.handleReply(from: host, text: text, audioUrl: audioUrl) }
+        hostManager.onReply = { [weak self] host, reply in
+            Task { @MainActor [weak self] in self?.handleReply(from: host, reply: reply) }
         }
 
         hostManager.onFirstConnection = { [weak self] in
@@ -150,9 +150,29 @@ class SessionViewModel: ObservableObject {
 
     var currentHost: HostConfig? { config.host(id: currentHostId) ?? config.defaultHost }
 
-    private func handleReply(from host: HostConfig, text: String, audioUrl: String?) {
+    /// From an add-host link: updates the host with the same address, or adds a new one.
+    func addOrUpdateHost(_ host: HostConfig) {
+        var hosts = config.hosts
+        if let index = hosts.firstIndex(where: {
+            $0.host.caseInsensitiveCompare(host.host) == .orderedSame && $0.port == host.port
+        }) {
+            hosts[index].name = host.name
+            hosts[index].token = host.token
+        } else if hosts.count == 1, hosts[0].host.isEmpty || hosts[0].host == "MR-DULA-SOLUTIONS.local" {
+            // Fresh install: replace the placeholder host instead of adding next to it.
+            var replacement = host
+            replacement.id = hosts[0].id
+            hosts[0] = replacement
+        } else {
+            hosts.append(host)
+        }
+        config.hosts = hosts // didSet hands it to HostManager, which connects it if we're connected
+        speakNotice("Added \(host.spokenName).")
+    }
+
+    private func handleReply(from host: HostConfig, reply: ChannelReply) {
         let multi = hasMultipleHosts
-        transcript.append(TranscriptMessage(role: .assistant, text: text, hostName: multi ? host.name : nil))
+        transcript.append(TranscriptMessage(role: .assistant, text: reply.text, hostName: multi ? host.name : nil))
         // A reply from another host (a long job finishing) doesn't answer the pending question.
         if pendingHostId == nil || pendingHostId == host.id {
             isProcessing = false
@@ -167,7 +187,7 @@ class SessionViewModel: ObservableObject {
 
         if isListeningNow { stopListening() }
         state = .speaking
-        if let audioUrl, let url = URL(string: audioUrl) {
+        if let url = reply.audioURL {
             // Server-made (ElevenLabs) audio: a per-host tone stands in for the spoken name.
             if announce { playHostTone(for: host) }
             speechManager.playRemoteAudio(url: url) { [weak self] in
@@ -177,7 +197,8 @@ class SessionViewModel: ObservableObject {
             // With glasses speech recognition the phone mic isn't needed, so play
             // through high-quality Bluetooth audio instead of the headset (HFP) link.
             speechManager.preferHighQualityOutput = usesGlassesSpeech
-            speechManager.speak(announce ? "\(host.spokenName): \(text)" : text)
+            let spoken = SpokenText.clean(reply.spokenText)
+            speechManager.speak(announce ? "\(host.spokenName): \(spoken)" : spoken)
             observeSpeechCompletion()
         }
     }
