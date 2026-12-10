@@ -25,28 +25,22 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             List {
-                // -- Connection Status --
-                connectionStatusSection
+                // Grouped by setup order: computers, glasses, camera, voice, then the extras.
 
-                // -- Server Settings --
+                // -- Connection: status and the computers (hosts) --
+                connectionStatusSection
                 serverSection
 
-                // -- Modes --
-                modesSection
-
-                // -- Camera Source --
+                // -- Glasses and camera --
+                rayBanSection
                 cameraSection
 
-                // -- Meta Ray-Ban Glasses --
-                rayBanSection
-
-                // -- Voice & Speech --
+                // -- Voice: listening, sound cues, approvals; ElevenLabs voice --
                 voiceSection
-
-                // -- ElevenLabs --
                 elevenLabsSection
 
-                // -- Backup --
+                // -- Modes and backup --
+                modesSection
                 backupSection
             }
             .fileExporter(isPresented: $showExporter, item: exportData,
