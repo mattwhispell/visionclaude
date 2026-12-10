@@ -5,7 +5,11 @@ import MWDATCore
 struct ClaudeVisionApp: App {
     @Environment(\.scenePhase) private var scenePhase
 
+    /// Unit tests launch the app as their host: skip the glasses toolkit, camera and mic.
+    private static let isRunningTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+
     init() {
+        guard !Self.isRunningTests else { return }
         // Before anything reads settings: bring them back after a delete-and-reinstall.
         SettingsBackup.restoreFromKeychainIfFreshInstall()
         do {
@@ -18,6 +22,15 @@ struct ClaudeVisionApp: App {
 
     var body: some Scene {
         WindowGroup {
+            if Self.isRunningTests {
+                Color.black
+            } else {
+                mainView
+            }
+        }
+    }
+
+    private var mainView: some View {
             ContentView()
                 .preferredColorScheme(.dark)
                 .onChange(of: scenePhase) { _, phase in
@@ -46,6 +59,5 @@ struct ClaudeVisionApp: App {
                         }
                     }
                 }
-        }
     }
 }

@@ -44,21 +44,29 @@ enum PermissionVoice {
 
     private static let allowWords: Set<String> = [
         "yes", "yeah", "yep", "yup", "sure", "allow", "allowed", "approve", "approved", "ok", "okay",
-        "go", "proceed", "do", "confirm", "confirmed", "accept", "fine", "affirmative",
+        "proceed", "confirm", "confirmed", "accept", "affirmative",
     ]
+    private static let allowPhrases = ["go ahead", "do it", "go for it"]
     private static let denyWords: Set<String> = [
         "no", "nope", "nah", "deny", "denied", "reject", "decline", "stop", "cancel", "dont", "don't",
         "never", "negative", "abort", "wait", "hold",
     ]
+    /// A question back ("what does it do?") is never an approval.
+    private static let questionWords: Set<String> = ["what", "what's", "why", "how", "which", "who", "where", "when"]
 
     /// The spoken answer to an approval prompt, or nil if it isn't clearly one or the other.
-    /// Anything with a "no"-type word is a deny ("no, don't allow that"), so a mixed answer
-    /// can never approve.
+    /// - Anything with a "no"-type word is a deny ("no, don't allow that"), so a mixed answer
+    ///   can never approve.
+    /// - An approval has to be short and can't be a question.
     static func verdict(for text: String) -> Verdict? {
-        let words = HostRouting.normalize(text).split(separator: " ").map(String.init)
+        let normalized = HostRouting.normalize(text)
+        let words = normalized.split(separator: " ").map(String.init)
         guard !words.isEmpty, words.count <= 8 else { return nil }
         if words.contains(where: denyWords.contains) { return .deny }
+        if words.contains(where: questionWords.contains) || words.count > 5 { return nil }
         if words.contains(where: allowWords.contains) { return .allow }
+        let padded = " \(normalized) "
+        if allowPhrases.contains(where: { padded.contains(" \($0) ") }) { return .allow }
         return nil
     }
 
@@ -79,9 +87,11 @@ enum PermissionVoice {
         case "WebFetch": return "open a web page"
         case "WebSearch": return "search the web"
         default:
+            // MCP tools are "mcp__<server>__<tool>": name the server ("use github").
             if toolName.hasPrefix("mcp__") {
-                let parts = toolName.split(separator: "_").filter { !$0.isEmpty }
-                return "use \(parts.last.map(String.init) ?? "a tool")"
+                let parts = toolName.components(separatedBy: "__")
+                let server = parts.count > 1 ? parts[1].replacingOccurrences(of: "-", with: " ") : ""
+                return server.isEmpty ? "use a tool" : "use \(server)"
             }
             return "use \(toolName)"
         }

@@ -1,0 +1,108 @@
+import XCTest
+@testable import ClaudeVision
+
+final class HostRoutingTests: XCTestCase {
+    let pc = HostConfig(name: "PC", host: "100.84.175.4")
+    let laptop = HostConfig(name: "Laptop", host: "laptop.tail1234.ts.net")
+    var hosts: [HostConfig] { [pc, laptop] }
+
+    // MARK: - parseCommand
+
+    func testSwitchTo() {
+        XCTAssertEqual(HostRouting.parseCommand("switch to the laptop", hosts: hosts), .switchTo(laptop.id))
+        XCTAssertEqual(HostRouting.parseCommand("Use the PC please", hosts: hosts), .switchTo(pc.id))
+        XCTAssertEqual(HostRouting.parseCommand("switch back to the P.C.", hosts: hosts), .switchTo(pc.id))
+    }
+
+    func testSwitchToMisheard() {
+        XCTAssertEqual(HostRouting.parseCommand("switch to the lap top", hosts: hosts), .switchTo(laptop.id))
+        XCTAssertEqual(HostRouting.parseCommand("use the peace", hosts: hosts), .switchTo(pc.id))
+    }
+
+    func testAskOneHost() {
+        XCTAssertEqual(HostRouting.parseCommand("on the laptop, run the tests", hosts: hosts), .ask(laptop.id, "run the tests"))
+        XCTAssertEqual(HostRouting.parseCommand("ask the PC what changed", hosts: hosts), .ask(pc.id, "what changed"))
+        XCTAssertEqual(HostRouting.parseCommand("Laptop: run the tests", hosts: hosts), .ask(laptop.id, "run the tests"))
+        XCTAssertEqual(HostRouting.parseCommand("tell the laptop to commit", hosts: hosts), .ask(laptop.id, "commit"))
+    }
+
+    func testResendLast() {
+        XCTAssertEqual(HostRouting.parseCommand("no, the PC", hosts: hosts), .resendLast(pc.id))
+        XCTAssertEqual(HostRouting.parseCommand("No I meant the laptop", hosts: hosts), .resendLast(laptop.id))
+    }
+
+    func testOrdinaryQuestionsAreNotCommands() {
+        XCTAssertNil(HostRouting.parseCommand("what's on the screen", hosts: hosts))
+        XCTAssertNil(HostRouting.parseCommand("turn on the lights", hosts: hosts))
+        XCTAssertNil(HostRouting.parseCommand("no idea what that is", hosts: hosts))
+        XCTAssertNil(HostRouting.parseCommand("use a bigger font", hosts: hosts))
+        XCTAssertNil(HostRouting.parseCommand("switch to the PC", hosts: []))
+    }
+
+    // MARK: - route
+
+    func testFollowUpGoesToLastHost() {
+        let now = Date()
+        let decision = HostRouting.route(
+            question: "and the next step?", hosts: hosts, online: [pc.id, laptop.id], contexts: [:],
+            lastHostId: laptop.id, lastAskedAt: now.addingTimeInterval(-60),
+            currentHostId: pc.id, defaultHostId: pc.id, now: now)
+        XCTAssertEqual(decision, RouteDecision(hostId: laptop.id, reason: .followUp))
+    }
+
+    func testFollowUpWordsAfterALongGap() {
+        let now = Date()
+        let decision = HostRouting.route(
+            question: "what about that error", hosts: hosts, online: [pc.id, laptop.id], contexts: [:],
+            lastHostId: laptop.id, lastAskedAt: now.addingTimeInterval(-3600),
+            currentHostId: pc.id, defaultHostId: pc.id, now: now)
+        XCTAssertEqual(decision?.hostId, laptop.id)
+        XCTAssertEqual(decision?.reason, .followUp)
+    }
+
+    func testThisIsNotAFollowUpWord() {
+        XCTAssertFalse(HostRouting.isFollowUp("what's this"))
+        XCTAssertTrue(HostRouting.isFollowUp("try that again"))
+    }
+
+    func testContextMatch() {
+        let project = "C:/Users/me/code/visionclaude"
+        let laptopNote = HostContext(
+            projects: [.init(path: project)],
+            files: nil,
+            prompts: [.init(text: "fix the routing bug in HostRouting", cwd: project)])
+        let decision = HostRouting.route(
+            question: "run the visionclaude tests", hosts: hosts, online: [pc.id, laptop.id],
+            contexts: [laptop.id: laptopNote, pc.id: .empty],
+            lastHostId: nil, lastAskedAt: nil, currentHostId: pc.id, defaultHostId: pc.id)
+        XCTAssertEqual(decision, RouteDecision(hostId: laptop.id, reason: .context, projectPath: project))
+    }
+
+    func testNoMatchUsesCurrentHost() {
+        let decision = HostRouting.route(
+            question: "what time is it", hosts: hosts, online: [pc.id, laptop.id], contexts: [:],
+            lastHostId: nil, lastAskedAt: nil, currentHostId: laptop.id, defaultHostId: pc.id)
+        XCTAssertEqual(decision, RouteDecision(hostId: laptop.id, reason: .current))
+    }
+
+    func testOfflineCurrentFallsBackToDefault() {
+        let decision = HostRouting.route(
+            question: "hello", hosts: hosts, online: [pc.id], contexts: [:],
+            lastHostId: nil, lastAskedAt: nil, currentHostId: laptop.id, defaultHostId: pc.id)
+        XCTAssertEqual(decision, RouteDecision(hostId: pc.id, reason: .fallback))
+    }
+
+    func testNothingOnlineKeepsTheChosenHost() {
+        let decision = HostRouting.route(
+            question: "hello", hosts: hosts, online: [], contexts: [:],
+            lastHostId: nil, lastAskedAt: nil, currentHostId: laptop.id, defaultHostId: pc.id)
+        XCTAssertEqual(decision?.hostId, laptop.id)
+        XCTAssertNil(HostRouting.route(
+            question: "hello", hosts: [], online: [], contexts: [:],
+            lastHostId: nil, lastAskedAt: nil, currentHostId: nil, defaultHostId: nil))
+    }
+
+    func testNormalize() {
+        XCTAssertEqual(HostRouting.normalize("On the P.C., run it!"), "on the p c run it")
+    }
+}

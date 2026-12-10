@@ -668,11 +668,6 @@ class SessionViewModel: ObservableObject {
 
     // MARK: - Wake Word
 
-    /// "Hey Claude", plus spellings speech recognition often produces for "Claude".
-    private let wakeWord = try! NSRegularExpression(
-        pattern: #"\b(hey|hi|ok|okay)[\s,]+(claude|cloud|clod|claud|clawed)\b[\s,.!?]*"#,
-        options: .caseInsensitive
-    )
     /// Speech that *starts* before this time is sent without the wake word: after a
     /// double-tap, right after Claude finishes answering, or after a bare "Hey Claude".
     private var followUpUntil: Date = .distantPast
@@ -682,14 +677,12 @@ class SessionViewModel: ObservableObject {
     }
 
     private func matchesWakeWord(_ text: String) -> Bool {
-        wakeWord.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+        WakeWord.matches(text)
     }
 
     /// What to send to Claude, or nil if the speech wasn't addressed to it.
     private func commandAfterWakeWord(_ text: String, startedAt: Date) -> String? {
-        if let match = wakeWord.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
-           let end = Range(match.range, in: text)?.upperBound {
-            let command = text[end...].trimmingCharacters(in: .whitespacesAndNewlines)
+        if let command = WakeWord.command(in: text) {
             if command.isEmpty {
                 openFollowUpWindow() // bare "Hey Claude": the next sentence is the question
                 return nil
