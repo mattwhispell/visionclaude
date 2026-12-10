@@ -42,6 +42,11 @@ try {
   }
 } catch {}
 
+// Voice approvals: relay Claude Code's Allow/Deny tool prompts to the phone. Off unless
+// VISIONCLAUDE_PERMISSION_RELAY=1 (environment or the .env above), because anyone holding the
+// channel token can then approve tool use on this computer.
+const PERMISSION_RELAY = /^(1|true|yes|on)$/i.test(process.env.VISIONCLAUDE_PERMISSION_RELAY ?? '')
+
 let ELEVENLABS_KEY = process.env.ELEVENLABS_API_KEY ?? ''
 const ELEVENLABS_VOICE = process.env.ELEVENLABS_VOICE_ID ?? 'XB0fDUnXU5powFXDhCwa' // Charlotte
 const ELEVENLABS_MODEL = 'eleven_flash_v2_5'
@@ -86,8 +91,14 @@ type WireOut =
   | { type: 'reply'; id: string; text: string; speak?: string; audio_url?: string }
   | { type: 'status'; status: string }
   | { type: 'thinking'; text: string }
+  | { type: 'permission'; request_id: string; tool_name: string; description: string; input_preview: string }
 
 const clients = new Set<ServerWebSocket<unknown>>()
+
+// Tool approvals Claude Code asked us to relay, by request_id. Only these ids are answered.
+type PendingPermission = { tool_name: string; description: string; input_preview: string; at: number }
+const pendingPermissions = new Map<string, PendingPermission>()
+const PERMISSION_TTL_MS = 10 * 60 * 1000
 let seq = 0
 
 // Activity log (last 50 messages)
@@ -149,7 +160,10 @@ const mcp = new Server(
   {
     capabilities: {
       tools: {},
-      experimental: { 'claude/channel': {} },
+      experimental: {
+        'claude/channel': {},
+        ...(PERMISSION_RELAY ? { 'claude/channel/permission': {} } : {}),
+      },
     },
     instructions: [
       'VisionClaude bridges an iOS app with camera, voice, and Meta Ray-Ban glasses.',
@@ -251,6 +265,48 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
   }
 })
 
+// ── Voice approvals (permission relay) ──────────────────────────────────────
+// Claude Code sends notifications/claude/channel/permission_request when a tool needs approval
+// (only if we declared claude/channel/permission). The phone answers with a permission_verdict
+// message, which we pass back as notifications/claude/channel/permission. The terminal dialog
+// stays open too; whichever answers first wins.
+function prunePermissions() {
+  const now = Date.now()
+  for (const [id, p] of pendingPermissions) if (now - p.at > PERMISSION_TTL_MS) pendingPermissions.delete(id)
+}
+
+if (PERMISSION_RELAY) {
+  mcp.fallbackNotificationHandler = async notification => {
+    if (notification.method !== 'notifications/claude/channel/permission_request') return
+    const p = (notification.params ?? {}) as Record<string, unknown>
+    const requestId = typeof p.request_id === 'string' ? p.request_id : ''
+    if (!/^[a-z]{5}$/.test(requestId)) return
+    prunePermissions()
+    const pending: PendingPermission = {
+      tool_name: String(p.tool_name ?? 'tool').slice(0, 100),
+      description: String(p.description ?? '').slice(0, 300),
+      input_preview: String(p.input_preview ?? '').slice(0, 1000),
+      at: Date.now(),
+    }
+    pendingPermissions.set(requestId, pending)
+    const { at: _at, ...shown } = pending
+    broadcast({ type: 'permission', request_id: requestId, ...shown })
+    log(`🔐 approval needed: ${pending.tool_name} (${requestId}) → sent to ${clients.size} client(s)`)
+  }
+}
+
+function answerPermission(requestId: string, behavior: 'allow' | 'deny'): boolean {
+  prunePermissions()
+  if (!pendingPermissions.has(requestId)) return false
+  pendingPermissions.delete(requestId)
+  void mcp.notification({
+    method: 'notifications/claude/channel/permission',
+    params: { request_id: requestId, behavior },
+  })
+  log(`🔐 ${behavior} ${requestId} (from phone)`)
+  return true
+}
+
 // Connect MCP over stdio
 await mcp.connect(new StdioServerTransport())
 
@@ -309,6 +365,7 @@ Bun.serve({
         clients: clients.size,
         tts: !!ELEVENLABS_KEY,
         auth: 'required',
+        permission_relay: PERMISSION_RELAY,
       })
     }
 
@@ -510,11 +567,24 @@ Bun.serve({
     message: (_, raw) => {
       try {
         const msg = JSON.parse(String(raw)) as {
+          type?: string
           id?: string
           text?: string
           source?: string
           image?: string  // base64
+          request_id?: string
+          behavior?: string
         }
+
+        // Answer to a relayed tool approval (only for ids Claude Code sent us).
+        if (msg.type === 'permission_verdict') {
+          if (msg.behavior !== 'allow' && msg.behavior !== 'deny') return
+          if (!answerPermission(String(msg.request_id ?? ''), msg.behavior)) {
+            log(`🔐 ignored verdict for unknown or expired request ${String(msg.request_id).slice(0, 10)}`)
+          }
+          return
+        }
+
         const id = msg.id ?? nextId()
         const source = (msg.source ?? 'iphone') as 'iphone' | 'rayban'
 
@@ -544,6 +614,7 @@ log(`   WebSocket: ws://localhost:${PORT}/ws`)
 log(`   Health:    http://localhost:${PORT}/health`)
 log(`   Upload:    POST http://localhost:${PORT}/upload`)
 log(`   TTS:       ${ELEVENLABS_KEY ? '✅ ElevenLabs configured' : '❌ No ElevenLabs key'}`)
+log(`   Approvals: ${PERMISSION_RELAY ? '✅ tool approvals are relayed to the phone' : 'only on this computer (set VISIONCLAUDE_PERMISSION_RELAY=1 to answer by voice)'}`)
 log(``)
 log(`   🔐 Channel Token: ${CHANNEL_TOKEN}`)
 log(`   Dashboard:  http://localhost:${PORT}`)

@@ -90,6 +90,14 @@ struct ContentView: View {
                         .transition(.opacity.combined(with: .scale(scale: 0.95)))
                 }
 
+                // -- Tool approval relayed from a computer (voice approvals) --
+                if let approval = viewModel.pendingApproval {
+                    approvalCard(approval)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 8)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+
                 // -- QR/Barcode Toast --
                 if let toastMessage = viewModel.codeToastMessage,
                    let detectedCode = viewModel.codeToastDetectedCode {
@@ -564,6 +572,63 @@ struct ContentView: View {
             .background(.ultraThinMaterial, in: Capsule())
         }
         .animation(.easeInOut(duration: 0.15), value: textInput.isEmpty)
+    }
+
+    // MARK: - Approval Card
+
+    private func approvalCard(_ approval: PendingApproval) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "lock.shield.fill")
+                    .foregroundStyle(.yellow)
+                Text("\(approval.host.name) wants to \(PermissionVoice.toolPhrase(approval.request.toolName))")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                Spacer()
+            }
+            if !approval.request.description.isEmpty {
+                Text(approval.request.description)
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.85))
+            }
+            if !approval.request.inputPreview.isEmpty {
+                Text(String(approval.request.inputPreview.prefix(400)))
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.7))
+                    .lineLimit(6)
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.black.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
+            }
+            HStack(spacing: 10) {
+                Button {
+                    triggerHaptic(.medium)
+                    viewModel.answerApproval(false)
+                } label: {
+                    Text("Deny")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(.white.opacity(0.15), in: Capsule())
+                }
+                Button {
+                    triggerHaptic(.medium)
+                    viewModel.answerApproval(true)
+                } label: {
+                    Text("Allow")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(Color.anthropicOrange, in: Capsule())
+                }
+            }
+            .foregroundStyle(.white)
+            Text("Or say \"allow\" or \"deny\". You can also answer on the computer.")
+                .font(.caption2)
+                .foregroundStyle(.white.opacity(0.55))
+        }
+        .padding(12)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
     // MARK: - Bottom Controls

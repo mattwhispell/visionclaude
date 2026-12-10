@@ -17,6 +17,8 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
 
     // Callbacks
     var onReply: ((ChannelReply) -> Void)?
+    /// A tool approval relayed from Claude Code (only if the host has voice approvals on).
+    var onPermission: ((PermissionRequest) -> Void)?
     var onStatus: ((String) -> Void)?
     var onThinking: ((String) -> Void)?
     var onDisconnect: (() -> Void)?
@@ -161,6 +163,12 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
                 let thinkText = json["text"] as? String ?? ""
                 self.onThinking?(thinkText)
 
+            case "permission":
+                if let request = PermissionRequest(json: json) {
+                    print("[Bridge] \(self.host.name) approval needed: \(request.toolName) (\(request.requestId))")
+                    self.onPermission?(request)
+                }
+
             default:
                 break
             }
@@ -197,6 +205,21 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
         }
 
         print("[Bridge] Sent to \(host.name): \"\(text.prefix(60))\" source=\(source) image=\(image != nil)")
+    }
+
+    /// Answers a relayed tool approval.
+    func sendPermissionVerdict(requestId: String, allow: Bool) {
+        let payload: [String: Any] = [
+            "type": "permission_verdict",
+            "request_id": requestId,
+            "behavior": allow ? "allow" : "deny",
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8) else { return }
+        webSocket?.send(.string(json)) { error in
+            if let error { print("[Bridge] Verdict send error: \(error)") }
+        }
+        print("[Bridge] \(host.name): \(allow ? "allowed" : "denied") \(requestId)")
     }
 
     /// Upload image via HTTP multipart (for large images, avoids base64 bloat over WS)

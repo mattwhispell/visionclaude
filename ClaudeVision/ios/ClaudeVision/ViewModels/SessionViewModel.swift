@@ -57,6 +57,9 @@ class SessionViewModel: ObservableObject {
     // Hosts (computers running the channel)
     @Published private(set) var connectedHostIds: Set<UUID> = []
     @Published private(set) var currentHostId: UUID?
+    /// A tool approval relayed from a host (voice approvals), waiting for "allow" or "deny".
+    @Published private(set) var pendingApproval: PendingApproval?
+    private var approvalExpiryTask: Task<Void, Never>?
 
     let hostManager = HostManager()
     let speechManager = SpeechManager()
@@ -132,6 +135,10 @@ class SessionViewModel: ObservableObject {
             Task { @MainActor [weak self] in self?.handleReply(from: host, reply: reply) }
         }
 
+        hostManager.onPermission = { [weak self] host, request in
+            Task { @MainActor [weak self] in self?.handlePermission(from: host, request: request) }
+        }
+
         hostManager.onFirstConnection = { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -180,6 +187,8 @@ class SessionViewModel: ObservableObject {
     private func handleReply(from host: HostConfig, reply: ChannelReply) {
         let multi = hasMultipleHosts
         transcript.append(TranscriptMessage(role: .assistant, text: reply.text, hostName: multi ? host.name : nil))
+        // Claude can't reply while it waits for an approval, so it was answered on the computer.
+        if pendingApproval?.host.id == host.id { clearApproval() }
         // A reply from another host (a long job finishing) doesn't answer the pending question.
         if pendingHostId == nil || pendingHostId == host.id {
             isProcessing = false
@@ -209,6 +218,56 @@ class SessionViewModel: ObservableObject {
             speechManager.speak(announce ? "\(host.spokenName): \(spoken)" : spoken)
             observeSpeechCompletion()
         }
+    }
+
+    // MARK: - Voice approvals
+
+    /// A host's Claude Code wants to use a tool: say what, then listen for "allow" / "deny".
+    /// The approval dialog on the computer stays open too; whichever answers first wins.
+    private func handlePermission(from host: HostConfig, request: PermissionRequest) {
+        pendingApproval = PendingApproval(host: host, request: request)
+        let summary = request.description.isEmpty ? "" : ": \(request.description)"
+        transcript.append(TranscriptMessage(
+            role: .system,
+            text: "\(host.name) asks to \(PermissionVoice.toolPhrase(request.toolName))\(summary)"
+        ))
+        approvalExpiryTask?.cancel()
+        approvalExpiryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 10 * 60 * 1_000_000_000)
+            guard !Task.isCancelled, self?.pendingApproval?.request.requestId == request.requestId else { return }
+            self?.clearApproval()
+        }
+        sayApprovalPrompt(PermissionVoice.spokenPrompt(request, hostName: hasMultipleHosts ? host.spokenName : nil))
+    }
+
+    /// Speaks even while a question is pending (that's exactly when approvals come);
+    /// the follow-up window opens afterwards, so "allow" needs no "Hey Claude".
+    private func sayApprovalPrompt(_ text: String) {
+        if isListeningNow { stopListening() }
+        state = .speaking
+        speechManager.preferHighQualityOutput = usesGlassesSpeech
+        speechManager.speak(text)
+        observeSpeechCompletion()
+    }
+
+    /// From the voice answer, or the Allow / Deny buttons.
+    func answerApproval(_ allow: Bool) {
+        guard let approval = pendingApproval else { return }
+        clearApproval()
+        hostManager.bridge(for: approval.host.id)?.sendPermissionVerdict(requestId: approval.request.requestId, allow: allow)
+        transcript.append(TranscriptMessage(role: .system, text: allow ? "Allowed." : "Denied."))
+        Earcons.shared.play(allow ? .sent : .error)
+        if isProcessing {
+            stopListening()
+            currentTranscription = ""
+            state = .thinking
+        }
+    }
+
+    private func clearApproval() {
+        pendingApproval = nil
+        approvalExpiryTask?.cancel()
+        approvalExpiryTask = nil
     }
 
     /// A short system sound per host, so you can tell computers apart without words.
@@ -302,6 +361,7 @@ class SessionViewModel: ObservableObject {
         isProcessing = false
         pendingHostId = nil
         waitTimeoutTask?.cancel()
+        clearApproval()
         frameSourceStatus = .disconnected
         state = .disconnected
     }
@@ -457,7 +517,9 @@ class SessionViewModel: ObservableObject {
     /// Starts listening when it's wanted but not working; stops it when it's no longer wanted.
     private func checkListener() {
         rayBanManager.checkTranscriptionHealth()
-        guard !isProcessing, state != .speaking, state != .thinking, !speechManager.isSpeaking else { return }
+        // While an approval waits, keep listening for the answer even though a question is pending.
+        let awaitingApproval = pendingApproval != nil && state == .listening
+        guard !isProcessing || awaitingApproval, state != .speaking, state != .thinking, !speechManager.isSpeaking else { return }
 
         guard listeningWanted else {
             if isListeningNow && utteranceStartedAt == nil {
@@ -649,6 +711,16 @@ class SessionViewModel: ObservableObject {
     }
 
     private func handleUserSpeech(_ text: String) async {
+        // An approval is waiting: this is the answer to it, not a question.
+        if pendingApproval != nil {
+            currentTranscription = ""
+            switch PermissionVoice.verdict(for: text) {
+            case .allow?: answerApproval(true)
+            case .deny?: answerApproval(false)
+            case nil: sayApprovalPrompt("Say allow or deny.")
+            }
+            return
+        }
         guard !isProcessing else { return }
 
         // Host commands ("switch to the laptop", "on the PC, …", "no, the PC") never reach Claude.

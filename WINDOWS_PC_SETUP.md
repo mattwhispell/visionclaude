@@ -55,12 +55,34 @@ bun ClaudeVision\channel\hooks\install-context-hook.ts --remove   # uninstall
 It adds `SessionStart`, `UserPromptSubmit` and `PostToolUse` hooks to `~/.claude/settings.json`
 and keeps your other settings. Already-open Claude Code sessions pick it up after a restart.
 
+## Voice approvals (optional)
+
+Normally Claude waits for a click on the computer before it uses a tool, which stalls hands-free
+use. With voice approvals on, the channel relays those Allow / Deny prompts to the phone: the app
+says "PC wants to run a command: List files. Allow or deny?", you answer by voice (or tap Allow /
+Deny on the phone), and the computer's own dialog stays open too, so whichever answers first wins.
+Each answer covers only that one call.
+
+It's **off by default**, because anyone holding the channel token can then approve tool use on the
+computer. To turn it on, add this line to `%USERPROFILE%\.claude\channels\visionclaude\.env`
+(create the file if it isn't there) and restart the channel:
+
+```
+VISIONCLAUDE_PERMISSION_RELAY=1
+```
+
+The server's startup log shows `Approvals: ✅` when it's on, and `/health` reports
+`permission_relay: true`. It needs Claude Code 2.1.234 or newer (check with `claude --version`).
+The project-trust and MCP-server prompts at startup are not relayed; answer those on the computer.
+Anything other than a clear "yes"/"allow" (or "no"/"deny") makes the app ask again, and any "no"
+word wins, so "no, don't allow that" is a deny.
+
 ## Cautions
 
 - **Subscription, not API billing:** `ANTHROPIC_API_KEY` must not be set (the setup script warns).
-- **Permission prompts stall hands-free use.** Claude waits for a click on the computer before using
-  a tool. Allow specific safe tools in the session folder's `.claude\settings.json`. Do **not** turn
-  on `bypassPermissions`: anyone holding the channel token could then run commands on the computer.
+- **Permission prompts stall hands-free use.** Turn on voice approvals (above), or allow specific
+  safe tools in the session folder's `.claude\settings.json`. Do **not** turn on
+  `bypassPermissions`: anyone holding the channel token could then run commands on the computer.
 - **The token is a secret.** Don't paste it into anything other than the iPhone app.
 - **Sleep:** a host that sleeps is offline. The app falls back to another host and says so.
 - The iMessage feature uses macOS `osascript`, so it doesn't work on Windows.
