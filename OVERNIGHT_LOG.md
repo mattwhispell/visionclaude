@@ -1,7 +1,7 @@
 # Overnight log: 2026-12-10 (branch `overnight/2026-12-10`)
 
 Work done on the Windows PC while you slept, following `OVERNIGHT_HANDOFF.md`. Nothing here was
-tested on a phone or glasses; CI (the "Build unsigned IPA" workflow) only proves it compiles.
+tested on a phone or glasses; CI (the "Build unsigned IPA" workflow) only proves it compiles and the unit tests pass. Last run on `8991e80`: build and tests both green.
 The server-side scripts (hook, installer, setup script, QR code, `/context`) were tested on the PC
 against a throwaway home folder and a second server on port 18791; your real `~/.claude` settings
 and the running channel were not touched.
@@ -25,12 +25,12 @@ and the running channel were not touched.
 | `13d6ccb` | Multiple hosts: hosts list, one connection per host, voice switching, routing, host chip | green |
 | `fa46184` | Host setup script, activity hook, add-host link + QR, short spoken replies | green |
 | `51ca958` | Snapshot policy, sound cues, follow-up window setting, main screen polish | green |
-| `55d3871` | Voice approvals (answer Claude Code's Allow/Deny prompts from the phone) | see CI |
-| `923baf2` | Unit tests + simulator test job in CI | see CI |
-| `b4c8b3c` | Security: `/files/` (TTS audio, attachments) now needs the token | see CI |
-| `fd13b0e` | Pause when the glasses come off; read the missed reply when they're back on | see CI |
-| `ebbabb6` | Settings sections grouped in setup order | see CI |
-| `a0fd0bd` | Mode instructions sent once per host session (fewer tokens) | see CI |
+| `55d3871` | Voice approvals (answer Claude Code's Allow/Deny prompts from the phone) | green |
+| `923baf2` | Unit tests + simulator test job in CI | green |
+| `b4c8b3c` | Security: `/files/` (TTS audio, attachments) now needs the token | green |
+| `fd13b0e` | Pause when the glasses come off; read the missed reply when they're back on | green |
+| `ebbabb6` | Settings sections grouped in setup order | green |
+| `a0fd0bd` | Mode instructions sent once per host session (fewer tokens) | green |
 
 ### Multiple hosts (Task 1)
 - **Settings → Hosts** replaces the old Host/Port/Token fields. Your current server becomes a host
