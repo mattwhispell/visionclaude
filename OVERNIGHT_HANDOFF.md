@@ -61,7 +61,9 @@ hour. A build takes about 10–15 minutes: poll every 3–4 minutes and work on 
 - Barge-in restarts the glasses recognizer after a non-interrupting final result and every ~50 s
   (it stops by itself after about a minute).
 - The workflow builds `overnight/**` on push again.
-- **CI status of these commits: unknown at handoff. Your first job is to make the branch green.**
+- **CI:** a manual run of the barge-in code on the *old* base (branch `barge-in`, before the rebase onto
+  `a190d71`) succeeded: https://github.com/mattwhispell/visionclaude/actions/runs/48721422787 .
+  The rebased branch's own runs were still pending at handoff. Your first job is to make sure it's green.
   The regexes in `BargeIn.swift` were checked in Node against the cases in
   `ClaudeVisionTests/VoiceParsingTests.swift` (`BargeInTests`), but the Swift was never compiled.
 
