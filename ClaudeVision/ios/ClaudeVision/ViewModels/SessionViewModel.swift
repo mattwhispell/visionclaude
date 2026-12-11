@@ -634,6 +634,10 @@ class SessionViewModel: ObservableObject {
         let glassesSpeechFailed = rayBanManager.checkTranscriptionHealth()
         // While an approval waits, keep listening for the answer even though a question is pending.
         let awaitingApproval = pendingApproval != nil && state == .listening
+        // Glasses recognition stops after ~1 minute; keep barge-in alive through a long reply.
+        if bargeInSpeech != nil, let since = rayBanManager.transcribingSince, Date().timeIntervalSince(since) > 50 {
+            rayBanManager.startTranscribing()
+        }
         guard !isProcessing || awaitingApproval, state != .speaking, state != .thinking, !speechManager.isSpeaking else { return }
 
         guard listeningWanted else {

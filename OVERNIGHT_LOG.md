@@ -1,3 +1,43 @@
+# Overnight log: 2026-12-11 night (branch `overnight/2026-12-11-night`)
+
+Started on the laptop, handed to the PC for the night: the agent there follows
+`OVERNIGHT_HANDOFF.md` (rules, CI checks, task list) and keeps this section current.
+
+## Plan (check off as done)
+
+1. [x] Barge-in: "stop" / "wait" / "Hey Claude" cuts off a reply; other talk is ignored.
+2. [x] End the conversation by voice ("okay, that's good", "thanks", "stop"): no follow-up window.
+3. [ ] Get the branch green on CI (status unknown at handoff).
+4. [ ] Bug hunt: SessionViewModel, RayBanManager, SpeechManager, HostManager, server.ts: races,
+       stuck states (deaf when wanted, listening when not), leaks.
+5. [ ] Make the app more useful (pick by value, log each):
+       - "repeat that" / "say that again" replays the last reply locally
+       - "shorter" / "more detail" follow-ups
+       - blur check before sending a snapshot (retake once if too blurry)
+6. [ ] Tests for each new pure function.
+
+## Done
+
+- `c13c81d`, `f9e5a03`: barge-in + end by voice (rebased onto the laptop's `a190d71`).
+- `60a53be`: barge-in keeps listening after a non-interrupting final result; `overnight/**` builds on push.
+- Barge-in restarts the glasses recognizer every ~50 s during long replies; handoff to the PC.
+
+## Decisions made without asking
+
+- "Stop" ends the conversation (no follow-up). "Wait" / "hold on" only pause and keep listening.
+- "That's good" / "thanks" interrupt a reply only as a whole utterance, so talking to a friend
+  ("thanks for the coffee") doesn't cut Claude off.
+
+## Morning test checklist
+
+- [ ] While Claude talks, say "stop": it stops, falling notes, mic off.
+- [ ] While Claude talks, say "wait": it stops and listens; ask without "Hey Claude".
+- [ ] While Claude talks, say "Hey Claude, what about …": it stops and that question is sent.
+- [ ] While Claude talks, chat with someone: the reply keeps going.
+- [ ] After a reply, say "okay, that's good": no more listening until the next double-tap.
+
+---
+
 # Overnight log: 2026-12-10 (branch `overnight/2026-12-10`)
 
 Work done on the Windows PC while you slept, following `OVERNIGHT_HANDOFF.md`. Nothing here was
