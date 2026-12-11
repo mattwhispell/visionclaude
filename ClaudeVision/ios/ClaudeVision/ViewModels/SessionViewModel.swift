@@ -1002,6 +1002,16 @@ class SessionViewModel: ObservableObject {
             return
         }
 
+        // "Switch to mechanic mode": changes the mode here, like tapping its pill.
+        if let mode = ModeCommand.parse(text, modes: modeManager.allModes) {
+            stopListening()
+            currentTranscription = ""
+            modeManager.setActiveMode(mode)
+            objectWillChange.send() // the mode bar watches modeManager through this view model
+            speakNotice("\(mode.name) mode.")
+            return
+        }
+
         // Host commands ("switch to the laptop", "on the PC, …", "no, the PC") never reach Claude.
         if let command = HostRouting.parseCommand(text, hosts: config.hosts) {
             await handleHostCommand(command)
