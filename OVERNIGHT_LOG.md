@@ -81,8 +81,18 @@ On the PC (overnight agent):
   cutting you off. After any reply, if a question is still pending, the app goes back to
   "thinking" instead of listening.
 - `cb92df1` Restored transcript opens at the latest message.
+- `957736d` Server: the ElevenLabs request times out after 15 s (a stalled one held the reply
+  back forever; now it goes out without audio).
+- `76d5122` **"Talk faster" / "slow down" / "normal speed"** change the phone voice's speed
+  (0.7×–1.6×, saved). Doesn't affect ElevenLabs audio.
 - `b4705eb` **Modes by voice:** "switch to mechanic mode", "plumber mode", "normal mode" (must end
   in "mode").
+
+## Branches
+
+- Everything is on `overnight/2026-12-11-night`. The `barge-in` branch is fully contained in it
+  (same changes, rebased onto newer `main`), so `barge-in` can be deleted after merging. I didn't
+  delete any branch.
 
 ## Decisions made without asking
 
@@ -120,6 +130,7 @@ On the PC (overnight agent):
 - [ ] "Which computer am I on?" → "You're talking to PC. Laptop is …".
 - [ ] With voice approvals on: answer "cancel" → denied.
 - [ ] "Switch to mechanic mode" → "Mechanic mode." and the pill moves; "normal mode" goes back.
+- [ ] "Talk faster" → "Okay, faster." and the next answer is quicker; "normal speed" resets.
 - [ ] Put the glasses in the case for a minute, take them out and put them on: double-tap works
       without touching the phone (allow ~5–10 s).
 
