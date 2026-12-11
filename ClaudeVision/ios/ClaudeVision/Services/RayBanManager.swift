@@ -13,7 +13,7 @@ import MWDATSpeech
 /// camera is added for the few frames a snapshot needs and released right after, which also
 /// keeps the glasses' capture button free for normal photos.
 /// Beta capabilities (may be refused by the glasses; callers fall back):
-/// - Inputs: a press of the action button arrives as `.button(.action)` → `onActionButton`.
+/// - Inputs: a touchpad double-tap arrives as `.select` → `onDoubleTap`.
 /// - Speech: speech recognition runs on the glasses → `onTranscription`, so the phone
 ///   needs neither its mic (Bluetooth HFP) nor its own speech recognizer.
 /// - Voice invocations: "Hey Meta, start <app name>" → `onVoiceInvocation`.
@@ -43,7 +43,7 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
     /// Glasses speech recognition was refused or keeps failing; use the phone's instead.
     @Published private(set) var speechUnavailable: Bool = false
 
-    var onActionButton: (() -> Void)?
+    var onDoubleTap: (() -> Void)?
     var onVoiceInvocation: (() -> Void)?
     var onTranscription: ((_ text: String, _ isFinal: Bool) -> Void)?
     /// Whether to ask for the glasses' microphone and set up speech recognition there.
@@ -369,15 +369,13 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
         }.store(in: deviceTokens)
     }
 
-    // MARK: - Inputs (action button)
+    // MARK: - Inputs (touchpad double-tap)
 
     private func addInputs(on session: DeviceSession) {
         removeInputs()
         do {
-            // Action button only: the touchpad keeps its system gestures and the capture
-            // button keeps taking normal photos (subscribing to a source can take it over).
-            // Set the action button to "None" in the Meta AI app so Meta AI doesn't also respond.
-            guard let newInputs = try session.addInputs(configuration: InputsConfiguration(sources: [.actionButton])) else {
+            // Touchpad only: leaves the capture button to take normal photos.
+            guard let newInputs = try session.addInputs(configuration: InputsConfiguration(sources: [.captouch])) else {
                 print("[RayBan] Inputs not added (session not started)")
                 return
             }
@@ -398,11 +396,11 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
             let events = newInputs.events
             inputsTask = Task { @MainActor [weak self] in
                 for await event in events {
-                    // One event per press. Meta hasn't validated the action button on every
-                    // model, and a press-and-hold may not arrive at all.
-                    if case .button(.action, _, _) = event {
-                        print("[RayBan] Action button pressed")
-                        self?.onActionButton?()
+                    // A double tap on the touchpad arrives as .select (single tap and
+                    // tap-and-hold are reserved by the glasses for pause/stop).
+                    if case .select(let source, _) = event, source == .captouch {
+                        print("[RayBan] Touchpad double-tap")
+                        self?.onDoubleTap?()
                     }
                 }
             }

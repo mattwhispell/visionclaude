@@ -203,7 +203,7 @@ struct ContentView: View {
                                 startPoint: .top, endPoint: .bottom
                             ))
                         if viewModel.frameSourceStatus.isConnected {
-                            Text(viewModel.handsFree ? "Say \"Hey Claude\"" : "Press the action button to ask")
+                            Text(viewModel.handsFree ? "Say \"Hey Claude\"" : "Double-tap the glasses to ask")
                                 .font(.headline)
                                 .foregroundStyle(.white.opacity(0.85))
                             Text("The camera takes a snapshot when a question needs one.")

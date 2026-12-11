@@ -403,7 +403,7 @@ struct SettingsView: View {
                         if rayBanManager.isRunning {
                             Text([
                                 rayBanManager.batteryLevel.map { "Battery \($0)%" },
-                                "Action button \(rayBanManager.inputsActive ? "on" : "off")",
+                                "Double-tap \(rayBanManager.inputsActive ? "on" : "off")",
                                 "Glasses speech \(rayBanManager.speechUnavailable ? "off" : "on")",
                             ].compactMap { $0 }.joined(separator: " · "))
                                 .font(.caption)
@@ -480,7 +480,7 @@ struct SettingsView: View {
                     Text("Registered but not connected. Make sure the glasses are on, unfolded, connected in the Meta AI app, and Developer Mode is enabled.")
                 }
             } else {
-                Text("Pair your Meta Ray-Ban glasses to ask hands-free: press the action button, then talk. The camera takes a snapshot only when a question needs one.")
+                Text("Pair your Meta Ray-Ban glasses to ask hands-free: double-tap the touchpad, then talk. The camera takes a snapshot only when a question needs one.")
             }
         }
     }
@@ -513,7 +513,7 @@ struct SettingsView: View {
                 }
                 Slider(value: $config.followUpWindow, in: 5...30, step: 1)
                     .tint(accentColor)
-                Text("After a reply or an action-button press, how long you can just talk without \"Hey Claude\".")
+                Text("After a reply or a double-tap, how long you can just talk without \"Hey Claude\".")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -536,7 +536,7 @@ struct SettingsView: View {
                     settingIcon("ear", color: .green)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("\"Hey Claude\" Hands-Free")
-                        Text("Mic button keeps listening for \"Hey Claude\". Off: press the glasses' action button (or tap the mic) to ask. Uses more battery.")
+                        Text("Mic button keeps listening for \"Hey Claude\". Off: double-tap the glasses touchpad (or tap the mic) to ask. Uses more battery.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

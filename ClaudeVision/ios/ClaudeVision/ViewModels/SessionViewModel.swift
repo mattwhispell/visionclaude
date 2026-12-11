@@ -478,7 +478,7 @@ class SessionViewModel: ObservableObject {
     //
     // Battery: nothing listens unless it has to. Listening is wanted only while
     //  - hands-free mode is on ("Hey Claude" enabled and the mic button turned on), or
-    //  - a window is open: after an action-button press, "Hey Meta, start <app>", the mic
+    //  - a window is open: after a touchpad double-tap, "Hey Meta, start <app>", the mic
     //    button in push-to-talk mode, a bare "Hey Claude", or right after a reply, or
     //  - an utterance is in progress.
     // A watchdog starts listening when it's wanted and not working, and stops it when it isn't.
@@ -517,7 +517,7 @@ class SessionViewModel: ObservableObject {
     }
 
     /// The mic button. With "Hey Claude" enabled it turns hands-free mode on and off;
-    /// otherwise it's push-to-talk, like the glasses' action button.
+    /// otherwise it's push-to-talk, like a double-tap on the glasses.
     func toggleListening() {
         if config.wakeWordEnabled {
             if handsFree || isListeningNow {
@@ -536,7 +536,7 @@ class SessionViewModel: ObservableObject {
         }
     }
 
-    /// A question is coming: action button, "Hey Meta, start <app>", or the mic button.
+    /// A question is coming: touchpad double-tap, "Hey Meta, start <app>", or the mic button.
     /// No wake word needed; the camera starts now so the snapshot is ready when they finish.
     func pushToTalk() {
         guard isConnected, state != .thinking else { return }
@@ -555,7 +555,7 @@ class SessionViewModel: ObservableObject {
     }
 
     private func setupGlassesTriggers() {
-        rayBanManager.onActionButton = { [weak self] in self?.pushToTalk() }
+        rayBanManager.onDoubleTap = { [weak self] in self?.pushToTalk() }
         rayBanManager.onVoiceInvocation = { [weak self] in self?.pushToTalk() }
         rayBanManager.onTranscription = { [weak self] text, isFinal in
             self?.handleGlassesTranscription(text, isFinal: isFinal)
@@ -725,7 +725,7 @@ class SessionViewModel: ObservableObject {
     // MARK: - Wake Word
 
     /// Speech that *starts* before this time is sent without the wake word: after a
-    /// action-button press, right after Claude finishes answering, or after a bare "Hey Claude".
+    /// double-tap, right after Claude finishes answering, or after a bare "Hey Claude".
     private var followUpUntil: Date = .distantPast
 
     private func openFollowUpWindow() {
