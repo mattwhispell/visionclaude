@@ -44,6 +44,9 @@ final class Earcons {
         let utterance = AVSpeechUtterance(string: "Yeah?")
         utterance.voice = SpeechManager.bestAppleVoice()
         utterance.rate = AVSpeechUtteranceDefaultSpeechRate * 1.1
+        // Silence first: a Bluetooth link to the glasses that is idle or switching (mic just
+        // closed) drops the first few hundred ms of audio, which was the whole of "Yeah?".
+        utterance.preUtteranceDelay = Self.preRoll
         utterance.postUtteranceDelay = 0.05
         isPrompting = true
         let utteranceId = ObjectIdentifier(utterance)
@@ -56,9 +59,10 @@ final class Earcons {
             }
         }
         synthesizer.speak(utterance)
-        // Safety net: if the synthesizer never reports back, listen anyway.
+        // Safety net: if the synthesizer never reports back, listen anyway. Long enough for the
+        // pre-roll plus a slow first load of the voice, so it doesn't cut a late "Yeah?" off.
         Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
             guard let self, self.isPrompting, self.promptGeneration == generation else { return }
             self.isPrompting = false
             self.promptDelegate.onFinish = nil
@@ -67,19 +71,36 @@ final class Earcons {
         }
     }
 
-    func play(_ cue: Cue) {
+    func play(_ cue: Cue, retry: Bool = true) {
         guard isEnabled, let data = sounds[cue], let player = try? AVAudioPlayer(data: data) else { return }
         player.volume = cue == .thinking ? 0.25 : (cue == .sent ? 0.7 : 0.5)
+        // The session may have been deactivated or interrupted (mic stop, a call, Siri):
+        // then play() quietly returns false and the cue is lost.
+        try? AVAudioSession.sharedInstance().setActive(true)
         player.prepareToPlay()
-        player.play()
         // Keep it alive until it's done; drop finished ones.
         players.removeAll { !$0.isPlaying }
-        players.append(player)
+        if player.play() {
+            players.append(player)
+        } else if retry {
+            // Usually the Bluetooth route is mid-switch; try once more when it has settled.
+            print("[Earcons] \(cue) didn't start; retrying")
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                self?.play(cue, retry: false)
+            }
+        } else {
+            print("[Earcons] \(cue) didn't play")
+        }
     }
 
     // MARK: - Synthesis
 
     private static let sampleRate = 22_050.0
+    /// Silence before each cue. The glasses' Bluetooth link drops the first ~200 ms of audio
+    /// when it wakes from idle or switches between the mic (HFP) and playback (A2DP) profiles,
+    /// which is exactly when "sent" plays (the mic just closed); the cues are shorter than that.
+    private static let preRoll = 0.25
 
     /// (frequency Hz, duration s) notes with a short gap between them.
     private static func notes(for cue: Cue) -> [(Double, Double)] {
@@ -93,7 +114,7 @@ final class Earcons {
     }
 
     private static func render(_ cue: Cue) -> Data {
-        var samples: [Int16] = []
+        var samples = [Int16](repeating: 0, count: Int(preRoll * sampleRate))
         let gap = Int(0.03 * sampleRate)
         for (index, (frequency, duration)) in notes(for: cue).enumerated() {
             if index > 0 { samples.append(contentsOf: repeatElement(0, count: gap)) }
