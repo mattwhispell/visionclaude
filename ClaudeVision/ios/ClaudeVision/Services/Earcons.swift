@@ -26,6 +26,8 @@ final class Earcons {
     private let promptDelegate = PromptDelegate()
     /// True while "Yeah?" is playing: don't start the mic yet, or it hears it.
     private(set) var isPrompting = false
+    /// Which "Yeah?" is current: a cancelled earlier one, or its safety timer, must not end a newer one.
+    private var promptGeneration = 0
 
     private init() {
         for cue in Cue.allCases { sounds[cue] = Self.render(cue) }
@@ -35,15 +37,20 @@ final class Earcons {
     /// Says "Yeah?" and calls `done` when it has finished (at once if cues are off).
     func sayListening(done: @escaping @MainActor () -> Void) {
         guard isEnabled else { done(); return }
+        promptGeneration += 1
+        let generation = promptGeneration
+        promptDelegate.onFinish = nil // the cancel of an older prompt mustn't end this one
         synthesizer.stopSpeaking(at: .immediate)
         let utterance = AVSpeechUtterance(string: "Yeah?")
         utterance.voice = SpeechManager.bestAppleVoice()
         utterance.rate = AVSpeechUtteranceDefaultSpeechRate * 1.1
         utterance.postUtteranceDelay = 0.05
         isPrompting = true
-        promptDelegate.onFinish = { [weak self] in
+        let utteranceId = ObjectIdentifier(utterance)
+        promptDelegate.onFinish = { [weak self] finished in
+            guard finished == utteranceId else { return }
             Task { @MainActor in
-                guard let self, self.isPrompting else { return }
+                guard let self, self.isPrompting, self.promptGeneration == generation else { return }
                 self.isPrompting = false
                 done()
             }
@@ -52,8 +59,9 @@ final class Earcons {
         // Safety net: if the synthesizer never reports back, listen anyway.
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 1_500_000_000)
-            guard let self, self.isPrompting else { return }
+            guard let self, self.isPrompting, self.promptGeneration == generation else { return }
             self.isPrompting = false
+            self.promptDelegate.onFinish = nil
             self.synthesizer.stopSpeaking(at: .immediate)
             done()
         }
@@ -120,13 +128,14 @@ final class Earcons {
 
 /// Reports when the spoken "Yeah?" finishes (or is cut off).
 private final class PromptDelegate: NSObject, AVSpeechSynthesizerDelegate, @unchecked Sendable {
-    var onFinish: (() -> Void)?
+    /// Called with the utterance that finished or was cut off.
+    var onFinish: ((ObjectIdentifier) -> Void)?
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        onFinish?()
+        onFinish?(ObjectIdentifier(utterance))
     }
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
-        onFinish?()
+        onFinish?(ObjectIdentifier(utterance))
     }
 }
