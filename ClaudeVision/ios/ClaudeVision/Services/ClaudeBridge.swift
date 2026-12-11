@@ -22,6 +22,8 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
     var onStatus: ((String) -> Void)?
     var onThinking: ((String) -> Void)?
     var onDisconnect: (() -> Void)?
+    /// A question couldn't be delivered, even after reconnecting once.
+    var onSendFailed: (() -> Void)?
 
     private var webSocket: URLSessionWebSocketTask?
     private var urlSession: URLSession?
@@ -32,6 +34,9 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
     private var isManualDisconnect = true
     private var reconnectPending = false
     private var pingTimer: Timer?
+    /// A message whose send failed, resent once the socket reconnects (if that's quick).
+    private var pendingResend: (payload: String, failedAt: Date)?
+    private let resendWindow: TimeInterval = 12
 
     init(host: HostConfig) {
         self.host = host
@@ -93,6 +98,7 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
     func disconnect() {
         isManualDisconnect = true
         reconnectPending = false
+        pendingResend = nil
         pingTimer?.invalidate()
         pingTimer = nil
         closeSocket()
@@ -149,6 +155,13 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
                     self.isConnected = true
                     self.reconnectAttempts = 0
                     self.startPingTimer()
+                    if let pending = self.pendingResend {
+                        self.pendingResend = nil
+                        if Date().timeIntervalSince(pending.failedAt) < self.resendWindow {
+                            print("[Bridge] \(self.host.name): resending the message that failed")
+                            self.deliver(pending.payload, retry: false)
+                        }
+                    }
                 }
                 self.onStatus?(status)
 
@@ -199,13 +212,40 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
         guard let jsonData = try? JSONSerialization.data(withJSONObject: payload),
               let jsonString = String(data: jsonData, encoding: .utf8) else { return }
 
-        webSocket?.send(.string(jsonString)) { error in
-            if let error {
-                print("[Bridge] WebSocket send error: \(error)")
-            }
-        }
-
+        deliver(jsonString, retry: true)
         print("[Bridge] Sent to \(host.name): \"\(text.prefix(60))\" source=\(source) image=\(image != nil)")
+    }
+
+    /// Sends one message. If the socket turns out to be dead, reconnects and sends it again
+    /// (once); if that doesn't work within `resendWindow`, reports `onSendFailed` instead of
+    /// leaving the question lost while the phone waits for an answer.
+    private func deliver(_ payload: String, retry: Bool) {
+        guard let socket = webSocket else {
+            DispatchQueue.main.async { [weak self] in self?.sendFailed(payload, retry: retry) }
+            return
+        }
+        socket.send(.string(payload)) { [weak self] error in
+            guard let error else { return }
+            print("[Bridge] WebSocket send error: \(error.localizedDescription)")
+            DispatchQueue.main.async { self?.sendFailed(payload, retry: retry) }
+        }
+    }
+
+    private func sendFailed(_ payload: String, retry: Bool) {
+        guard retry, !isManualDisconnect else {
+            onSendFailed?()
+            return
+        }
+        let failedAt = Date()
+        pendingResend = (payload, failedAt)
+        setDisconnected()
+        reconnectIfNeeded(force: true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + resendWindow) { [weak self] in
+            guard let self, let pending = self.pendingResend, pending.failedAt == failedAt else { return }
+            self.pendingResend = nil
+            print("[Bridge] \(self.host.name): message not delivered")
+            self.onSendFailed?()
+        }
     }
 
     /// One debug log line; the server appends it to phone.log.
@@ -224,9 +264,7 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: payload),
               let json = String(data: data, encoding: .utf8) else { return }
-        webSocket?.send(.string(json)) { error in
-            if let error { print("[Bridge] Verdict send error: \(error)") }
-        }
+        deliver(json, retry: true)
         print("[Bridge] \(host.name): \(allow ? "allowed" : "denied") \(requestId)")
     }
 
@@ -328,9 +366,16 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
     private func startPingTimer() {
         pingTimer?.invalidate()
         pingTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
-            self?.webSocket?.sendPing { error in
-                if let error {
-                    print("[Bridge] Ping failed: \(error)")
+            guard let self, let task = self.webSocket else { return }
+            task.sendPing { [weak self] error in
+                guard let error else { return }
+                print("[Bridge] Ping failed: \(error.localizedDescription)")
+                // A dead socket can look open for minutes: reconnect now instead of waiting
+                // for a question to vanish into it.
+                DispatchQueue.main.async {
+                    guard let self, task === self.webSocket, !self.isManualDisconnect else { return }
+                    self.setDisconnected()
+                    self.reconnectIfNeeded(force: true)
                 }
             }
         }

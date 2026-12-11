@@ -18,6 +18,8 @@ final class HostManager: ObservableObject {
     var onReply: ((HostConfig, ChannelReply) -> Void)?
     /// A host relayed a tool approval (voice approvals).
     var onPermission: ((HostConfig, PermissionRequest) -> Void)?
+    /// A question to a host couldn't be delivered.
+    var onSendFailed: ((HostConfig) -> Void)?
     /// The first host connected (nothing was connected before).
     var onFirstConnection: (() -> Void)?
     /// The last connected host dropped.
@@ -55,6 +57,7 @@ final class HostManager: ObservableObject {
             bridgeSubscriptions[id] = nil
             bridge.onReply = nil
             bridge.onPermission = nil
+            bridge.onSendFailed = nil
             bridge.disconnect()
             bridges[id] = nil
             connectedIds.remove(id)
@@ -84,6 +87,12 @@ final class HostManager: ObservableObject {
         bridge.onPermission = { [weak self] request in
             guard let self, let host = self.host(id: id) else { return }
             self.onPermission?(host, request)
+        }
+        bridge.onSendFailed = { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, let host = self.host(id: id) else { return }
+                self.onSendFailed?(host)
+            }
         }
         bridgeSubscriptions[id] = bridge.$isConnected
             .removeDuplicates()

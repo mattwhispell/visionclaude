@@ -171,6 +171,10 @@ class SessionViewModel: ObservableObject {
             Task { @MainActor [weak self] in self?.handlePermission(from: host, request: request) }
         }
 
+        hostManager.onSendFailed = { [weak self] host in
+            Task { @MainActor [weak self] in self?.questionNotDelivered(to: host) }
+        }
+
         hostManager.onFirstConnection = { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -1118,6 +1122,18 @@ class SessionViewModel: ObservableObject {
     /// Calls replyFinished once the current speech ends. One subscription at a time: each
     /// reply used to add one to `cancellables` that was never removed.
     private var speechCompletion: AnyCancellable?
+
+    /// The question never reached the host (its connection died and didn't come back quickly):
+    /// say so now instead of ticking for 90 s, and leave the follow-up window open for a retry.
+    private func questionNotDelivered(to host: HostConfig) {
+        guard isProcessing, pendingHostId == host.id else { return }
+        isProcessing = false
+        pendingHostId = nil
+        waitTimeoutTask?.cancel()
+        if state == .thinking { state = isConnected ? .idle : .disconnected }
+        Earcons.shared.play(.error)
+        speakNotice("That didn't reach \(host.spokenName). Try again in a moment.")
+    }
 
     private func observeSpeechCompletion() {
         speechCompletion = speechManager.$isSpeaking
