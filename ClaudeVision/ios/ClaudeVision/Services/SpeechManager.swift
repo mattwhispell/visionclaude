@@ -172,6 +172,10 @@ class SpeechManager: NSObject, ObservableObject {
         isListening && heartbeat.secondsSinceLastBeat < 3
     }
 
+    /// Bumped by every start: callbacks from an earlier (cancelled) recognition task are ignored.
+    /// Its cancel arrives as an error after the new task started and used to stop the new one.
+    private var listenGeneration = 0
+
     // Pause detection
     private var silenceTimer: Timer?
     private var pauseThreshold: TimeInterval = 1.5
@@ -269,9 +273,11 @@ class SpeechManager: NSObject, ObservableObject {
         audioEngine.prepare()
         try audioEngine.start()
 
+        listenGeneration += 1
+        let generation = listenGeneration
         recognitionTask = speechRecognizer?.recognitionTask(with: request) { [weak self] result, error in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, generation == self.listenGeneration else { return }
                 if let result {
                     if self.utteranceStartedAt == nil { self.utteranceStartedAt = Date() }
                     self.transcribedText = result.bestTranscription.formattedString
@@ -288,6 +294,7 @@ class SpeechManager: NSObject, ObservableObject {
     }
 
     func stopListening() {
+        listenGeneration += 1
         silenceTimer?.invalidate()
         silenceTimer = nil
         audioEngine.stop()
