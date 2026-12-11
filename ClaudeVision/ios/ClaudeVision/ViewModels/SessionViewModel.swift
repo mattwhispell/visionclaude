@@ -326,6 +326,24 @@ class SessionViewModel: ObservableObject {
             return
         }
 
+        // The user is in the middle of saying something (e.g. a long job finished while they
+        // ask the next question): don't cut them off. Hold the reply until they're done.
+        if isListeningNow, utteranceStartedAt != nil {
+            print("[Session] Reply arrived while you were talking: holding it")
+            Task { @MainActor [weak self] in
+                let until = Date().addingTimeInterval(15)
+                while Date() < until, let session = self, session.isListeningNow, session.utteranceStartedAt != nil {
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                }
+                self?.speakReply(from: host, reply: reply, announce: announce, late: late)
+            }
+            return
+        }
+        speakReply(from: host, reply: reply, announce: announce, late: late)
+    }
+
+    private func speakReply(from host: HostConfig, reply: ChannelReply, announce: Bool, late: Bool) {
+        let multi = hasMultipleHosts
         if isListeningNow { stopListening() }
         state = .speaking
         if !announce { Earcons.shared.play(.reply) }
@@ -1241,6 +1259,12 @@ class SessionViewModel: ObservableObject {
         if bargeInSpeech != nil { stopListening() } // the reply ended uninterrupted
         openFollowUpWindow(minimum: replyAskedQuestion ? 30 : 0)
         replyAskedQuestion = false
+        // Still waiting for an answer (this was another host's reply, or one held while the user
+        // talked): go back to waiting, not listening. An approval prompt does want an answer.
+        if isProcessing && pendingApproval == nil {
+            state = .thinking
+            return
+        }
         if listeningWanted {
             startListening()
         } else {
