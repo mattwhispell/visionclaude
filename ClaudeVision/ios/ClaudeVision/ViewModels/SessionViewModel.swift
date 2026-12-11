@@ -906,6 +906,12 @@ class SessionViewModel: ObservableObject {
 
         speechManager.setPauseThreshold(config.speechPauseThreshold)
 
+        // Back from the background: check the connections right away.
+        NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.hostManager.appBecameActive() }
+            .store(in: &cancellables)
+
         NotificationCenter.default.publisher(for: .audioInterruptionBegan)
             .sink { [weak self] _ in
                 self?.audioInterrupted = true

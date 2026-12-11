@@ -171,6 +171,12 @@ final class HostManager: ObservableObject {
         return "\(defaultHost.spokenName) is offline, using \(fallback.spokenName)."
     }
 
+    /// The app is back in the foreground: sockets may have died while iOS suspended it.
+    func appBecameActive() {
+        guard isActive else { return }
+        for bridge in bridges.values { bridge.checkAlive() }
+    }
+
     // MARK: - Activity notes
 
     func refreshContext(_ id: UUID) async {

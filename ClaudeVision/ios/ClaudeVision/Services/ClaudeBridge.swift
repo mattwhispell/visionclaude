@@ -372,17 +372,27 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
     private func startPingTimer() {
         pingTimer?.invalidate()
         pingTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
-            guard let self, let task = self.webSocket else { return }
-            task.sendPing { [weak self] error in
-                guard let error else { return }
-                print("[Bridge] Ping failed: \(error.localizedDescription)")
-                // A dead socket can look open for minutes: reconnect now instead of waiting
-                // for a question to vanish into it.
-                DispatchQueue.main.async {
-                    guard let self, task === self.webSocket, !self.isManualDisconnect else { return }
-                    self.setDisconnected()
-                    self.reconnectIfNeeded(force: true)
-                }
+            self?.checkAlive()
+        }
+    }
+
+    /// Pings the host; a failed ping reconnects. A socket that's not connected is reopened.
+    /// Called every 30 s, and when the app comes back to the foreground.
+    func checkAlive() {
+        guard !isManualDisconnect else { return }
+        guard isConnected, let task = webSocket else {
+            reconnectIfNeeded()
+            return
+        }
+        task.sendPing { [weak self] error in
+            guard let error else { return }
+            print("[Bridge] Ping failed: \(error.localizedDescription)")
+            // A dead socket can look open for minutes: reconnect now instead of waiting
+            // for a question to vanish into it.
+            DispatchQueue.main.async {
+                guard let self, task === self.webSocket, !self.isManualDisconnect else { return }
+                self.setDisconnected()
+                self.reconnectIfNeeded(force: true)
             }
         }
     }
