@@ -207,6 +207,13 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
         print("[Bridge] Sent to \(host.name): \"\(text.prefix(60))\" source=\(source) image=\(image != nil)")
     }
 
+    /// One debug log line; the server appends it to phone.log.
+    func sendLog(_ line: String) {
+        guard let data = try? JSONSerialization.data(withJSONObject: ["type": "log", "text": line]),
+              let json = String(data: data, encoding: .utf8) else { return }
+        webSocket?.send(.string(json)) { _ in }
+    }
+
     /// Answers a relayed tool approval.
     func sendPermissionVerdict(requestId: String, allow: Bool) {
         let payload: [String: Any] = [

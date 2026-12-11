@@ -2,6 +2,13 @@ import Foundation
 import Combine
 import UIKit
 import AudioToolbox
+import Photos
+
+/// Log lines in this file also go to the current host's phone.log (see PhoneLog).
+fileprivate func print(_ line: String) {
+    Swift.print(line)
+    PhoneLog.forward(line)
+}
 
 enum SessionState: String {
     case disconnected = "Disconnected"
@@ -92,6 +99,10 @@ class SessionViewModel: ObservableObject {
         setupGlassesTriggers()
         rayBanManager.wantsGlassesSpeech = config.glassesSpeechEnabled
         Earcons.shared.isEnabled = config.soundCuesEnabled
+        PhoneLog.sink = { [weak self] line in
+            guard let self, let id = self.hostManager.currentHostId else { return }
+            self.hostManager.bridge(for: id)?.sendLog(line)
+        }
         rayBanManager.startMonitoringRegistration()
         startListenerWatchdog()
         speechManager.appleVoiceId = config.appleVoiceId
@@ -246,6 +257,7 @@ class SessionViewModel: ObservableObject {
         let expected = lastAnsweringHostId ?? hostManager.currentHostId
         let announce = multi && expected != host.id
         lastAnsweringHostId = host.id
+        replyAskedQuestion = reply.spokenText.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?")
         Task { await hostManager.refreshContext(host.id) }
 
         // Nobody's wearing the glasses: keep it for when they're back on (it's in the transcript).
@@ -557,8 +569,35 @@ class SessionViewModel: ObservableObject {
     private func setupGlassesTriggers() {
         rayBanManager.onDoubleTap = { [weak self] in self?.pushToTalk() }
         rayBanManager.onVoiceInvocation = { [weak self] in self?.pushToTalk() }
+        rayBanManager.onCapturePress = { [weak self] in self?.capturePhotoToLibrary() }
         rayBanManager.onTranscription = { [weak self] text, isFinal in
             self?.handleGlassesTranscription(text, isFinal: isFinal)
+        }
+    }
+
+    /// The glasses' capture button: while our session runs the glasses don't save photos
+    /// themselves, so take one and put it in the iPhone's Photos.
+    private func capturePhotoToLibrary() {
+        Earcons.shared.play(.sent) // shutter cue
+        Task { @MainActor in
+            guard let data = await rayBanManager.takePhoto() else {
+                Earcons.shared.play(.error)
+                transcript.append(TranscriptMessage(role: .system, text: "Couldn't take a photo with the glasses."))
+                return
+            }
+            guard await PHPhotoLibrary.requestAuthorization(for: .addOnly) == .authorized else {
+                transcript.append(TranscriptMessage(role: .system, text: "Allow VisionClaude to add photos in iPhone Settings → Privacy → Photos."))
+                return
+            }
+            do {
+                try await PHPhotoLibrary.shared().performChanges {
+                    PHAssetCreationRequest.forAsset().addResource(with: .photo, data: data, options: nil)
+                }
+                transcript.append(TranscriptMessage(role: .system, text: "Photo saved to Photos."))
+            } catch {
+                print("[Session] Saving photo failed: \(error)")
+                transcript.append(TranscriptMessage(role: .system, text: "Couldn't save the photo: \(error.localizedDescription)"))
+            }
         }
     }
 
@@ -571,7 +610,7 @@ class SessionViewModel: ObservableObject {
 
     /// Starts listening when it's wanted but not working; stops it when it's no longer wanted.
     private func checkListener() {
-        rayBanManager.checkTranscriptionHealth()
+        let glassesSpeechFailed = rayBanManager.checkTranscriptionHealth()
         // While an approval waits, keep listening for the answer even though a question is pending.
         let awaitingApproval = pendingApproval != nil && state == .listening
         guard !isProcessing || awaitingApproval, state != .speaking, state != .thinking, !speechManager.isSpeaking else { return }
@@ -601,7 +640,7 @@ class SessionViewModel: ObservableObject {
             let since = rayBanManager.transcribingSince
             // Known issue: glasses recognition silently stops reporting after ~1 minute.
             let stale = since.map { Date().timeIntervalSince($0) > 50 } ?? false
-            if !isListeningNow || (stale && glassesUtteranceStartedAt == nil) {
+            if !isListeningNow || glassesSpeechFailed || (stale && glassesUtteranceStartedAt == nil) {
                 startListening()
             }
         }
@@ -728,9 +767,12 @@ class SessionViewModel: ObservableObject {
     /// double-tap, right after Claude finishes answering, or after a bare "Hey Claude".
     private var followUpUntil: Date = .distantPast
 
-    private func openFollowUpWindow() {
-        followUpUntil = Date().addingTimeInterval(config.followUpWindow)
+    private func openFollowUpWindow(minimum: TimeInterval = 0) {
+        followUpUntil = Date().addingTimeInterval(max(config.followUpWindow, minimum))
     }
+
+    /// The last reply ended with a question, so give the answer more time than a follow-up.
+    private var replyAskedQuestion = false
 
     private func matchesWakeWord(_ text: String) -> Bool {
         WakeWord.matches(text)
@@ -935,7 +977,8 @@ class SessionViewModel: ObservableObject {
     /// Claude finished speaking: open the follow-up window and, in hands-free mode, listen again.
     private func replyFinished() {
         guard state == .speaking else { return }
-        openFollowUpWindow()
+        openFollowUpWindow(minimum: replyAskedQuestion ? 30 : 0)
+        replyAskedQuestion = false
         if listeningWanted {
             startListening()
         } else {

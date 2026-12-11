@@ -21,7 +21,7 @@ import {
   ListToolsRequestSchema,
   CallToolRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js'
-import { readFileSync, writeFileSync, mkdirSync, statSync, copyFileSync, existsSync } from 'fs'
+import { readFileSync, writeFileSync, appendFileSync, mkdirSync, statSync, copyFileSync, existsSync } from 'fs'
 import { homedir, networkInterfaces } from 'os'
 import { join, extname, basename } from 'path'
 import type { ServerWebSocket } from 'bun'
@@ -579,6 +579,13 @@ Bun.serve({
           image?: string  // base64
           request_id?: string
           behavior?: string
+        }
+
+        // The phone's glasses/session log lines, for debugging without a Mac.
+        // shortcut: the file grows unbounded, add rotation if it gets big
+        if (msg.type === 'log') {
+          appendFileSync(join(STATE_DIR, 'phone.log'), `${new Date().toISOString()} ${String(msg.text ?? '').slice(0, 500)}\n`)
+          return
         }
 
         // Answer to a relayed tool approval (only for ids Claude Code sent us).

@@ -24,6 +24,8 @@
 	<string>VisionClaude needs camera access to capture frames for Claude's visual analysis.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>VisionClaude needs microphone access for voice conversations with Claude.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>VisionClaude saves photos taken with the glasses' capture button to your library.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>VisionClaude uses speech recognition to transcribe your voice for Claude.</string>
 	<key>NSLocalNetworkUsageDescription</key>

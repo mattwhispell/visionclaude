@@ -6,6 +6,12 @@ import MWDATCamera
 import MWDATInputs
 import MWDATSpeech
 
+/// Log lines in this file also go to the current host's phone.log (see PhoneLog).
+fileprivate func print(_ line: String) {
+    Swift.print(line)
+    PhoneLog.forward(line)
+}
+
 /// Owns the device session with the Meta Ray-Ban glasses and everything attached to it
 /// (Wearables Device Access Toolkit 1.1).
 ///
@@ -44,6 +50,7 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
     @Published private(set) var speechUnavailable: Bool = false
 
     var onDoubleTap: (() -> Void)?
+    var onCapturePress: (() -> Void)?
     var onVoiceInvocation: (() -> Void)?
     var onTranscription: ((_ text: String, _ isFinal: Bool) -> Void)?
     /// Whether to ask for the glasses' microphone and set up speech recognition there.
@@ -90,6 +97,7 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
     private var transcribeRequestedAt: Date?
     private(set) var transcribingSince: Date?
     private var speechStartFailures = 0
+    private var speechStartTask: Task<Void, Never>?
 
     // MARK: - Configuration
 
@@ -374,8 +382,10 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
     private func addInputs(on session: DeviceSession) {
         removeInputs()
         do {
-            // Touchpad only: leaves the capture button to take normal photos.
-            guard let newInputs = try session.addInputs(configuration: InputsConfiguration(sources: [.captouch])) else {
+            // While our session runs, the glasses don't take their own photos, so the capture
+            // button comes to us too and we take the photo (saved to the iPhone's Photos).
+            let config = InputsConfiguration(sources: [.captouch, .captureButton])
+            guard let newInputs = try session.addInputs(configuration: config) else {
                 print("[RayBan] Inputs not added (session not started)")
                 return
             }
@@ -401,6 +411,9 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
                     if case .select(let source, _) = event, source == .captouch {
                         print("[RayBan] Touchpad double-tap")
                         self?.onDoubleTap?()
+                    } else if case .capture(let pressType, _, _) = event {
+                        print("[RayBan] Capture button: \(pressType)")
+                        if pressType == .shortPress { self?.onCapturePress?() }
                     }
                 }
             }
@@ -464,24 +477,43 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
 
     func startTranscribing() {
         guard let speech, canTranscribe else { return }
-        if isTranscribing { speech.stop() } // restart: recognition silently stops after ~1 minute
+        speechStartTask?.cancel()
         transcribeRequestedAt = Date()
         transcribingSince = nil
-        speech.start()
+        // Restart (recognition silently stops after ~1 minute, or a double-tap while listening):
+        // a start sent while the previous stop is still settling gets dropped, so wait it out.
+        let wasRunning = speech.state == .started || speech.state == .starting
+        if wasRunning { speech.stop() }
+        speechStartTask = Task { @MainActor [weak self] in
+            if wasRunning {
+                var waits = 0
+                while waits < 15, speech.state == .started || speech.state == .starting {
+                    try? await Task.sleep(nanoseconds: 100_000_000)
+                    waits += 1
+                }
+                try? await Task.sleep(nanoseconds: 250_000_000)
+            }
+            guard !Task.isCancelled, self?.transcribeRequestedAt != nil else { return }
+            print("[RayBan] Glasses speech start")
+            speech.start()
+        }
     }
 
     func stopTranscribing() {
+        speechStartTask?.cancel()
+        speechStartTask = nil
         transcribeRequestedAt = nil
         transcribingSince = nil
         guard let speech, isTranscribing || speech.state == .starting else { return }
         speech.stop()
     }
 
-    /// Called periodically: if recognition was requested but never started, count a failure;
-    /// after two, give up on glasses speech so the phone takes over.
-    func checkTranscriptionHealth() {
+    /// Called periodically: if recognition was requested but never started, count a failure
+    /// and return true so the caller retries; after two, give up on glasses speech so the
+    /// phone takes over.
+    func checkTranscriptionHealth() -> Bool {
         guard let requested = transcribeRequestedAt, !isTranscribing,
-              Date().timeIntervalSince(requested) > 4 else { return }
+              Date().timeIntervalSince(requested) > 4 else { return false }
         transcribeRequestedAt = nil
         speechStartFailures += 1
         print("[RayBan] Glasses speech didn't start (\(speechStartFailures)x)")
@@ -489,6 +521,7 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
             print("[RayBan] Falling back to phone speech recognition")
             speechUnavailable = true
         }
+        return true
     }
 
     // MARK: - Snapshots
@@ -513,7 +546,7 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
     /// Starts the camera stream ahead of a snapshot (when a question begins), so the
     /// picture is ready by the time the question ends.
     func warmUpCamera() {
-        guard let session = deviceSession, session.state == .started else { return }
+        guard !photoInProgress, let session = deviceSession, session.state == .started else { return }
         addCameraIfNeeded(on: session, generation: generation)
         guard let camera, warmStartedAt == nil else { return }
         warmStartedAt = Date()
@@ -568,6 +601,74 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
         print("[RayBan] Snapshot timed out")
         coolDownCamera()
         return nil
+    }
+
+    // MARK: - Photos (capture button)
+
+    private var photoInProgress = false
+    private var photoRequested = false
+    private var photoFailed = false
+    private var photoData: Data?
+
+    /// A full-quality photo from the glasses (for the capture button), or nil if it failed.
+    func takePhoto() async -> Data? {
+        guard !photoInProgress, let session = deviceSession, session.state == .started else { return nil }
+        photoInProgress = true
+        defer { photoInProgress = false }
+        coolDownCamera() // a snapshot stream and a photo compete for the camera
+        // Photo setup fails intermittently; Meta's advice is one retry on a fresh camera.
+        for attempt in 1...2 {
+            if let data = await capturePhotoOnce(on: session) { return data }
+            print("[RayBan] Photo attempt \(attempt) failed")
+        }
+        return nil
+    }
+
+    private func capturePhotoOnce(on session: DeviceSession) async -> Data? {
+        let photoCamera: MWDATCamera.Camera
+        do {
+            guard let added = try session.addCamera(config: snapshotConfig) else { return nil }
+            photoCamera = added
+        } catch {
+            print("[RayBan] Photo addCamera error: \(error)")
+            return nil
+        }
+        defer { photoCamera.stop() }
+        photoRequested = false
+        photoFailed = false
+        photoData = nil
+        let photo = photoCamera.photo
+        let tokens = ListenerTokenBag()
+        photo.statePublisher.listen { [weak self] state in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if state == .started, !self.photoRequested {
+                    self.photoRequested = true
+                    photo.capturePhoto(resolution: .full, quality: .high)
+                } else if state == .stopped, self.photoData == nil {
+                    self.photoFailed = true
+                }
+            }
+        }.store(in: tokens)
+        photo.photoDataPublisher.listen { [weak self] capture in
+            Task { @MainActor [weak self] in self?.photoData = capture.imageData }
+        }.store(in: tokens)
+        photo.errorPublisher.listen { [weak self] error in
+            Task { @MainActor [weak self] in
+                print("[RayBan] Photo error: \(error)")
+                self?.photoFailed = true
+            }
+        }.store(in: tokens)
+        photo.start()
+
+        // Transfer of a full-size photo over Bluetooth can take a while.
+        let deadline = Date().addingTimeInterval(30)
+        while Date() < deadline, photoData == nil, !photoFailed {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        tokens.clear()
+        if let photoData { print("[RayBan] Photo: \(photoData.count) bytes") }
+        return photoData
     }
 
     private func observeStream(_ stream: MWDATCamera.Stream, generation gen: Int) {
