@@ -45,6 +45,18 @@ On the PC (overnight agent):
 - Server: `/token` checked the Host header (spoofable from the network); now the real address.
   Upload file names sanitized; `phone.log` rotates at 5 MB; inbox/outbox files older than 7 days
   are pruned at start and every 6 h.
+- `c90cb3a` "Yeah?" race: restarting the prompt let the old prompt's cancel (or its 1.5 s safety
+  timer) end the new one at once, so the mic opened while "Yeah?" played.
+- `e437cfc` **Low battery warning:** "Glasses battery is at 20 percent" (and at 10 %), spoken only
+  when idle; re-arms after charging above 30 %.
+- `c4955b0` **Transcript survives restarts:** last 100 messages (with thumbnails) saved on the phone.
+- `264cf58` **Replies aren't lost while the phone is away:** the server queues replies when no phone
+  is connected and delivers them on reconnect (15 min). `edit_message` no longer makes the phone
+  read a whole answer again (shown as "(corrected) …"). A bad attachment path no longer loses the
+  reply. Tested end to end against a second server.
+- `0264159` Routing ignores activity older than 48 h (old laptop work no longer steals questions).
+- `128fc22` iPhone camera: a quick start→stop (switching to the glasses) could leave it running;
+  start/stop are now ordered on one queue. One CIContext reused instead of one per frame.
 
 ## Decisions made without asking
 
@@ -74,6 +86,10 @@ On the PC (overnight agent):
 - [ ] "What's this?" while moving your head a bit: the transcript photo should be sharp. The
       PC's `phone.log` shows "sharpness N (best of M)": tell me typical numbers.
 - [ ] Kill the PC's channel mid-question: within ~12 s you hear "That didn't reach PC".
+- [ ] Force-quit the app and reopen it: the transcript is still there.
+- [ ] Ask something long, turn on airplane mode before it answers, turn it off after: the answer
+      is read out when the app reconnects (needs the PC channel restarted on this branch).
+- [ ] Switch iPhone camera → glasses quickly: the iPhone's green camera dot goes away.
 
 ---
 
