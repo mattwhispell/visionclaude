@@ -69,7 +69,22 @@ hour. A build takes about 10–15 minutes: poll every 3–4 minutes and work on 
 
 Check CI for the latest commit. Fix compile errors and failing tests first.
 
-## Task 1: bug hunt
+## Task 1 (top priority, user-reported): "switch to the PC" doesn't stick
+
+The user said "switch to the PC". The app spoke "Switched to PC" and showed the PC as current, but
+the next questions still went to the **laptop**. Likely cause (check it): `HostRouting.route`
+(`Models/HostRouting.swift`) runs step 2, the **activity match** against each host's context note,
+*before* falling back to the current host. So when the laptop's recent activity matches the
+question's keywords, it overrides the host the user just picked. Then `lastQuestionHostId` becomes
+the laptop and the follow-up rule (step 1) keeps everything there for 10 minutes.
+Fix idea: an explicit choice (`switch to …`, tapping the host chip) should beat activity matching.
+E.g. pass a flag or timestamp "current host chosen explicitly" into `route` and skip step 2 while
+it holds, at least until the user names another host. Add a test to `HostRoutingTests.swift` that
+reproduces it (laptop's context matches the question, current = PC after a switch → routes to PC).
+Also check the voice "switch" path and the chip tap path both set the same state, and that a reply
+from the laptop arriving after the switch doesn't move things back.
+
+## Task 1b: bug hunt
 
 The user asked: "look for bugs, work on stuff in the app, find things you can make better, be
 proactive and creative". Read `SessionViewModel.swift`, `RayBanManager.swift`, `SpeechManager.swift`,
