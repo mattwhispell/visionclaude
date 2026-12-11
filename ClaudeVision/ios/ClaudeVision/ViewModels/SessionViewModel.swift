@@ -198,6 +198,14 @@ class SessionViewModel: ObservableObject {
             Task { @MainActor [weak self] in self?.handlePermission(from: host, request: request) }
         }
 
+        hostManager.onEdit = { [weak self] host, text in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.transcript.append(TranscriptMessage(role: .assistant, text: "(corrected) \(text)",
+                                                         hostName: self.hasMultipleHosts ? host.name : nil))
+            }
+        }
+
         hostManager.onSendFailed = { [weak self] host in
             Task { @MainActor [weak self] in self?.questionNotDelivered(to: host) }
         }

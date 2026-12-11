@@ -91,6 +91,7 @@ function unauthorized(): Response {
 // ── Types ───────────────────────────────────────────────────────────────────
 type WireOut =
   | { type: 'reply'; id: string; text: string; speak?: string; audio_url?: string; image_url?: string }
+  | { type: 'edit'; id: string; text: string }
   | { type: 'status'; status: string }
   | { type: 'thinking'; text: string }
   | { type: 'permission'; request_id: string; tool_name: string; description: string; input_preview: string }
@@ -150,9 +151,30 @@ function appendPhoneLog(line: string) {
   appendFileSync(PHONE_LOG, line)
 }
 
-function broadcast(m: WireOut) {
+function broadcast(m: WireOut): number {
   const data = JSON.stringify(m)
-  for (const ws of clients) if (ws.readyState === 1) ws.send(data)
+  let sent = 0
+  for (const ws of clients) if (ws.readyState === 1 && ws.send(data) !== 0) sent++
+  return sent
+}
+
+// Replies sent while no phone is connected (network change, iOS closed the app) are kept
+// and delivered when the phone reconnects, if it's within REPLY_QUEUE_MS.
+const REPLY_QUEUE_MS = 15 * 60 * 1000
+const undelivered: { data: string; at: number }[] = []
+
+function sendReply(m: WireOut): boolean {
+  if (broadcast(m) > 0) return true
+  undelivered.push({ data: JSON.stringify(m), at: Date.now() })
+  if (undelivered.length > 20) undelivered.shift()
+  return false
+}
+
+function flushUndelivered(ws: ServerWebSocket<unknown>) {
+  const now = Date.now()
+  const fresh = undelivered.splice(0).filter(r => now - r.at < REPLY_QUEUE_MS)
+  for (const r of fresh) ws.send(r.data)
+  if (fresh.length) log(`📬 delivered ${fresh.length} reply(ies) sent while the phone was away`)
 }
 
 function log(msg: string) {
@@ -384,8 +406,9 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
   try {
     switch (req.params.name) {
       case 'reply': {
-        const text = args.text as string
         const speak = typeof args.speak === 'string' && args.speak.trim() ? args.speak.trim() : undefined
+        const text = typeof args.text === 'string' && args.text.trim() ? args.text : (speak ?? '')
+        if (!text) throw new Error('text is required')
         const id = nextId()
 
         // Generate TTS audio in parallel (of the spoken version)
@@ -394,25 +417,33 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
         // Handle file attachments
         const files = (args.files as string[] | undefined) ?? []
         let imageUrl: string | undefined
+        let attachNote = ''
         if (files[0]) {
-          mkdirSync(OUTBOX_DIR, { recursive: true })
-          const ext = extname(files[0]).toLowerCase()
-          const out = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}${ext}`
-          copyFileSync(files[0], join(OUTBOX_DIR, out))
-          // A picture is shown with the reply on the phone.
-          if (IMAGE_EXTS.has(ext) && ext !== '.heic') imageUrl = `/files/${out}`
+          // A bad attachment shouldn't lose the reply itself.
+          try {
+            mkdirSync(OUTBOX_DIR, { recursive: true })
+            const ext = extname(files[0]).toLowerCase()
+            const out = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}${ext}`
+            copyFileSync(files[0], join(OUTBOX_DIR, out))
+            // A picture is shown with the reply on the phone.
+            if (IMAGE_EXTS.has(ext) && ext !== '.heic') imageUrl = `/files/${out}`
+          } catch (e) {
+            attachNote = ` (attachment failed: ${e instanceof Error ? e.message : e})`
+          }
         }
 
         const audioUrl = await audioPromise
-        broadcast({ type: 'reply', id, text, speak, audio_url: audioUrl, image_url: imageUrl })
+        const delivered = sendReply({ type: 'reply', id, text, speak, audio_url: audioUrl, image_url: imageUrl })
         logActivity({ ts: new Date().toISOString(), direction: 'out', source: 'claude', text: text.slice(0, 100) })
-        log(`→ reply: ${text.slice(0, 80)}${text.length > 80 ? '...' : ''}`)
+        log(`→ reply${delivered ? '' : ' (queued, phone not connected)'}: ${text.slice(0, 80)}${text.length > 80 ? '...' : ''}`)
 
-        return { content: [{ type: 'text', text: `sent ${id}${audioUrl ? ' (with audio)' : ''}` }] }
+        const status = delivered ? `sent ${id}` : `queued ${id}: the phone isn't connected; it gets the reply when it reconnects (within 15 min)`
+        return { content: [{ type: 'text', text: `${status}${audioUrl ? ' (with audio)' : ''}${attachNote}` }] }
       }
 
       case 'edit_message': {
-        broadcast({ type: 'reply', id: args.message_id as string, text: args.text as string })
+        // Its own type: the phone shows the new text but doesn't read a whole reply out again.
+        broadcast({ type: 'edit', id: String(args.message_id ?? ''), text: String(args.text ?? '') })
         return { content: [{ type: 'text', text: 'ok' }] }
       }
 
@@ -749,6 +780,7 @@ Bun.serve({
       clients.add(ws)
       log(`📱 client connected (${clients.size} total)`)
       ws.send(JSON.stringify({ type: 'status', status: 'connected' }))
+      flushUndelivered(ws)
     },
     close: ws => {
       clients.delete(ws)

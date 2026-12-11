@@ -20,6 +20,8 @@ final class HostManager: ObservableObject {
     var onPermission: ((HostConfig, PermissionRequest) -> Void)?
     /// A question to a host couldn't be delivered.
     var onSendFailed: ((HostConfig) -> Void)?
+    /// A host corrected an earlier reply.
+    var onEdit: ((HostConfig, String) -> Void)?
     /// The first host connected (nothing was connected before).
     var onFirstConnection: (() -> Void)?
     /// The last connected host dropped.
@@ -58,6 +60,7 @@ final class HostManager: ObservableObject {
             bridge.onReply = nil
             bridge.onPermission = nil
             bridge.onSendFailed = nil
+            bridge.onEdit = nil
             bridge.disconnect()
             bridges[id] = nil
             connectedIds.remove(id)
@@ -87,6 +90,10 @@ final class HostManager: ObservableObject {
         bridge.onPermission = { [weak self] request in
             guard let self, let host = self.host(id: id) else { return }
             self.onPermission?(host, request)
+        }
+        bridge.onEdit = { [weak self] text in
+            guard let self, let host = self.host(id: id) else { return }
+            self.onEdit?(host, text)
         }
         bridge.onSendFailed = { [weak self] in
             Task { @MainActor [weak self] in

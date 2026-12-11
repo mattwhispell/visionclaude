@@ -24,6 +24,8 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
     var onDisconnect: (() -> Void)?
     /// A question couldn't be delivered, even after reconnecting once.
     var onSendFailed: (() -> Void)?
+    /// Claude corrected an earlier reply (shown, not read out again).
+    var onEdit: ((String) -> Void)?
 
     private var webSocket: URLSessionWebSocketTask?
     private var urlSession: URLSession?
@@ -172,6 +174,10 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
                 let imageUrl = (json["image_url"] as? String).flatMap { self.host.fileURL($0) }
                 print("[Bridge] \(self.host.name) reply: \(replyText.prefix(80))...")
                 self.onReply?(ChannelReply(text: replyText, speak: speak, audioURL: fullAudioUrl, imageURL: imageUrl))
+
+            case "edit":
+                let editText = json["text"] as? String ?? ""
+                if !editText.isEmpty { self.onEdit?(editText) }
 
             case "thinking":
                 let thinkText = json["text"] as? String ?? ""
