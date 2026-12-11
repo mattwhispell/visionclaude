@@ -25,7 +25,7 @@ on:
 
 jobs:
   build:
-    runs-on: macos-15  # shortcut: macos-26 arm64 pool had no capacity on 2026-12-10; switch back when it does
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v5
 
@@ -95,7 +95,7 @@ jobs:
 
   # Unit tests on the simulator. A separate job, so a failing test never blocks the IPA.
   test:
-    runs-on: macos-15  # shortcut: macos-26 arm64 pool had no capacity on 2026-12-10; switch back when it does
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v5
 
