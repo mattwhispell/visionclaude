@@ -240,6 +240,7 @@ class SessionViewModel: ObservableObject {
         speechManager.preferHighQualityOutput = usesGlassesSpeech
         speechManager.speak("While your glasses were off, \(from): \(spoken)")
         observeSpeechCompletion()
+        listenForBargeIn(over: spoken)
     }
 
     private func handleReply(from host: HostConfig, reply: ChannelReply) {
@@ -284,6 +285,7 @@ class SessionViewModel: ObservableObject {
             speechManager.speak(announce ? "\(host.spokenName): \(spoken)" : spoken)
             observeSpeechCompletion()
         }
+        listenForBargeIn(over: reply.spokenText)
     }
 
     // MARK: - Voice approvals
@@ -686,11 +688,43 @@ class SessionViewModel: ObservableObject {
         speechManager.stopListening()
         rayBanManager.stopTranscribing()
         listeningVia = nil
+        bargeInSpeech = nil
+    }
+
+    // MARK: - Barge-in
+
+    /// What's being spoken while the glasses listen for an interruption; nil when not listening for one.
+    private var bargeInSpeech: String?
+
+    /// Keep the glasses listening while a reply plays, so "stop", "wait" or "Hey Claude" cuts it off.
+    /// shortcut: glasses recognizer only (the phone mic shares the audio link with playback); add a phone path if needed.
+    private func listenForBargeIn(over text: String) {
+        guard usesGlassesSpeech, state == .speaking else { return }
+        bargeInSpeech = text
+        rayBanManager.startTranscribing()
+    }
+
+    /// Stop the reply and hand the utterance that interrupted it to normal listening,
+    /// so "Hey Claude, what about…" goes straight through as the next question.
+    private func bargeIn() {
+        print("[Session] Barge-in: stopping the reply")
+        bargeInSpeech = nil
+        state = .listening // before stopSpeaking, so replyFinished doesn't restart listening
+        speechManager.stopSpeaking()
+        Earcons.shared.play(.listening)
+        openFollowUpWindow()
+        listeningVia = .glasses
+        glassesUtteranceStartedAt = nil
+        currentTranscription = ""
     }
 
     private func handleGlassesTranscription(_ text: String, isFinal: Bool) {
-        guard listeningVia == .glasses else { return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let speaking = bargeInSpeech, listeningVia == nil {
+            guard BargeIn.shouldInterrupt(heard: trimmed, speaking: speaking) else { return }
+            bargeIn()
+        }
+        guard listeningVia == .glasses else { return }
         guard !trimmed.isEmpty else { return }
         if glassesUtteranceStartedAt == nil { glassesUtteranceStartedAt = Date() }
         currentTranscription = trimmed
@@ -721,8 +755,8 @@ class SessionViewModel: ObservableObject {
     private func utteranceEnded(_ text: String) {
         let startedAt = utteranceStartedAt ?? Date()
         stopListening()
-        guard let command = commandAfterWakeWord(text, startedAt: startedAt) else {
-            print("[Session] No wake word, ignoring: \"\(text.prefix(60))\"")
+        guard let command = commandAfterWakeWord(text, startedAt: startedAt), !BargeIn.isOnlyStop(command) else {
+            print("[Session] Not a question, ignoring: \"\(text.prefix(60))\"")
             if Date() >= followUpUntil { rayBanManager.coolDownCamera() }
             if listeningWanted { startListening() } else { endListening() }
             return
@@ -977,6 +1011,7 @@ class SessionViewModel: ObservableObject {
     /// Claude finished speaking: open the follow-up window and, in hands-free mode, listen again.
     private func replyFinished() {
         guard state == .speaking else { return }
+        if bargeInSpeech != nil { stopListening() } // the reply ended uninterrupted
         openFollowUpWindow(minimum: replyAskedQuestion ? 30 : 0)
         replyAskedQuestion = false
         if listeningWanted {

@@ -108,3 +108,33 @@ final class PermissionVoiceTests: XCTestCase {
         XCTAssertNil(PermissionRequest(json: ["type": "permission"]))
     }
 }
+
+final class BargeInTests: XCTestCase {
+    let reply = "The build finished and all twelve tests passed."
+
+    func testClearInterruptions() {
+        XCTAssertTrue(BargeIn.shouldInterrupt(heard: "stop", speaking: reply))
+        XCTAssertTrue(BargeIn.shouldInterrupt(heard: "okay that's enough", speaking: reply))
+        XCTAssertTrue(BargeIn.shouldInterrupt(heard: "hold on a second", speaking: reply))
+        XCTAssertTrue(BargeIn.shouldInterrupt(heard: "Hey Claude, what about the laptop", speaking: reply))
+    }
+
+    func testOtherTalkIsIgnored() {
+        XCTAssertFalse(BargeIn.shouldInterrupt(heard: "yeah I'll grab coffee later", speaking: reply))
+        XCTAssertFalse(BargeIn.shouldInterrupt(heard: "the build finished and all", speaking: reply)) // its own echo
+    }
+
+    func testEchoOfAStopWordIsIgnored() {
+        let speaking = "Wait for the upload, then press stop."
+        XCTAssertFalse(BargeIn.shouldInterrupt(heard: "wait for the upload", speaking: speaking))
+        XCTAssertTrue(BargeIn.shouldInterrupt(heard: "stop", speaking: "That one is unstoppable."))
+    }
+
+    func testOnlyStop() {
+        XCTAssertTrue(BargeIn.isOnlyStop("Stop."))
+        XCTAssertTrue(BargeIn.isOnlyStop("okay, wait please"))
+        XCTAssertTrue(BargeIn.isOnlyStop("never mind"))
+        XCTAssertFalse(BargeIn.isOnlyStop("wait, what was the second one?"))
+        XCTAssertFalse(BargeIn.isOnlyStop("stop the server on the PC"))
+    }
+}
