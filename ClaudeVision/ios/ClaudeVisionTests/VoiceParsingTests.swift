@@ -120,28 +120,36 @@ final class BargeInTests: XCTestCase {
     let reply = "The build finished and all twelve tests passed."
 
     func testClearInterruptions() {
-        XCTAssertTrue(BargeIn.shouldInterrupt(heard: "stop", speaking: reply))
-        XCTAssertTrue(BargeIn.shouldInterrupt(heard: "okay that's enough", speaking: reply))
-        XCTAssertTrue(BargeIn.shouldInterrupt(heard: "hold on a second", speaking: reply))
-        XCTAssertTrue(BargeIn.shouldInterrupt(heard: "Hey Claude, what about the laptop", speaking: reply))
+        XCTAssertTrue(BargeIn.shouldInterrupt(heard: "stop", speaking: reply, isFinal: false))
+        XCTAssertTrue(BargeIn.shouldInterrupt(heard: "okay that's enough", speaking: reply, isFinal: false))
+        XCTAssertTrue(BargeIn.shouldInterrupt(heard: "hold on a second", speaking: reply, isFinal: false))
+        XCTAssertTrue(BargeIn.shouldInterrupt(heard: "Hey Claude, what about the laptop", speaking: reply, isFinal: false))
+        XCTAssertTrue(BargeIn.shouldInterrupt(heard: "Okay, that's good.", speaking: reply, isFinal: true))
     }
 
     func testOtherTalkIsIgnored() {
-        XCTAssertFalse(BargeIn.shouldInterrupt(heard: "yeah I'll grab coffee later", speaking: reply))
-        XCTAssertFalse(BargeIn.shouldInterrupt(heard: "the build finished and all", speaking: reply)) // its own echo
+        XCTAssertFalse(BargeIn.shouldInterrupt(heard: "yeah I'll grab coffee later", speaking: reply, isFinal: true))
+        XCTAssertFalse(BargeIn.shouldInterrupt(heard: "the build finished and all", speaking: reply, isFinal: true)) // its own echo
+        XCTAssertFalse(BargeIn.shouldInterrupt(heard: "that's good", speaking: reply, isFinal: false)) // "…coffee" may follow
+        XCTAssertFalse(BargeIn.shouldInterrupt(heard: "thanks for the coffee", speaking: reply, isFinal: true))
     }
 
     func testEchoOfAStopWordIsIgnored() {
         let speaking = "Wait for the upload, then press stop."
-        XCTAssertFalse(BargeIn.shouldInterrupt(heard: "wait for the upload", speaking: speaking))
-        XCTAssertTrue(BargeIn.shouldInterrupt(heard: "stop", speaking: "That one is unstoppable."))
+        XCTAssertFalse(BargeIn.shouldInterrupt(heard: "wait for the upload", speaking: speaking, isFinal: true))
+        XCTAssertTrue(BargeIn.shouldInterrupt(heard: "stop", speaking: "That one is unstoppable.", isFinal: false))
     }
 
-    func testOnlyStop() {
-        XCTAssertTrue(BargeIn.isOnlyStop("Stop."))
-        XCTAssertTrue(BargeIn.isOnlyStop("okay, wait please"))
-        XCTAssertTrue(BargeIn.isOnlyStop("never mind"))
-        XCTAssertFalse(BargeIn.isOnlyStop("wait, what was the second one?"))
-        XCTAssertFalse(BargeIn.isOnlyStop("stop the server on the PC"))
+    func testIntent() {
+        XCTAssertEqual(BargeIn.intent("Okay, that's good. That's enough."), .end)
+        XCTAssertEqual(BargeIn.intent("Stop."), .end)
+        XCTAssertEqual(BargeIn.intent("thanks Claude"), .end)
+        XCTAssertEqual(BargeIn.intent("never mind"), .end)
+        XCTAssertEqual(BargeIn.intent("okay, wait please"), .pause)
+        XCTAssertEqual(BargeIn.intent("hold on a second"), .pause)
+        XCTAssertNil(BargeIn.intent("okay"))
+        XCTAssertNil(BargeIn.intent("wait, what was the second one?"))
+        XCTAssertNil(BargeIn.intent("stop the server on the PC"))
+        XCTAssertNil(BargeIn.intent("that's good, now run the tests"))
     }
 }

@@ -754,7 +754,7 @@ class SessionViewModel: ObservableObject {
     private func handleGlassesTranscription(_ text: String, isFinal: Bool) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if let speaking = bargeInSpeech, listeningVia == nil {
-            guard BargeIn.shouldInterrupt(heard: trimmed, speaking: speaking) else { return }
+            guard BargeIn.shouldInterrupt(heard: trimmed, speaking: speaking, isFinal: isFinal) else { return }
             bargeIn()
         }
         guard listeningVia == .glasses else { return }
@@ -810,7 +810,15 @@ class SessionViewModel: ObservableObject {
     private func utteranceEnded(_ text: String) {
         let startedAt = utteranceStartedAt ?? Date()
         stopListening()
-        guard let command = commandAfterWakeWord(text, startedAt: startedAt), !BargeIn.isOnlyStop(command) else {
+        let command = commandAfterWakeWord(text, startedAt: startedAt)
+        if let command, BargeIn.intent(command) == .end {
+            // "Okay, that's good": the conversation is over, no follow-up window.
+            print("[Session] Conversation ended by voice: \"\(command.prefix(60))\"")
+            Earcons.shared.play(.reply) // falling notes: done
+            endListening()
+            return
+        }
+        guard let command, BargeIn.intent(command) == nil else {
             print("[Session] Not a question, ignoring: \"\(text.prefix(60))\"")
             if Date() >= followUpUntil { rayBanManager.coolDownCamera() }
             if listeningWanted { startListening() } else { endListening() }
