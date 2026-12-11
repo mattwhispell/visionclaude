@@ -25,7 +25,7 @@ struct ClaudeConfig: Codable {
         set { snapshotModeSetting = newValue }
     }
 
-    /// Seconds after a reply (or a double-tap) during which you can talk without "Hey Claude".
+    /// Seconds after a reply (or an action-button press) during which you can talk without "Hey Claude".
     var followUpWindow: Double {
         get { followUpWindowSetting ?? 10 }
         set { followUpWindowSetting = newValue }
@@ -92,7 +92,7 @@ struct ClaudeConfig: Codable {
     }
 
     /// Hands-free "Hey Claude" mode: the mic button keeps listening for the wake word.
-    /// Off by default: a double-tap on the glasses (push-to-talk) uses far less battery.
+    /// Off by default: the glasses' action button (push-to-talk) uses far less battery.
     var wakeWordEnabled: Bool {
         get { wakeWordSetting ?? false }
         set { wakeWordSetting = newValue }
