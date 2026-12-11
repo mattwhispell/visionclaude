@@ -614,21 +614,35 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
             return nil
         }
         let deadline = Date().addingTimeInterval(6)
+        // Head movement blurs frames: look at the frames of a short window and keep the sharpest,
+        // stopping early when one is clearly sharp.
+        var best: (image: UIImage, score: Double)?
+        var lastSampled: Date?
+        var pickUntil: Date?
+        var sampled = 0
         while Date() < deadline {
             if let first = firstFrameAt, Date().timeIntervalSince(first) >= exposureSettleTime,
-               latestImageAt > first, let image = latestImage {
-                // Longest side 1280: plenty for Claude to read text, fewer bytes and tokens.
-                let jpeg = ImageScaling.jpeg(image, maxDimension: 1280, quality: jpegQuality)
-                latestFrame = jpeg
-                coolDownCamera()
-                print("[RayBan] Snapshot: \(jpeg?.count ?? 0) bytes")
-                return jpeg
+               latestImageAt > first, latestImageAt != lastSampled, let image = latestImage {
+                lastSampled = latestImageAt
+                sampled += 1
+                let score = Sharpness.score(image) ?? 0
+                if best == nil || score > best!.score { best = (image, score) }
+                if pickUntil == nil { pickUntil = Date().addingTimeInterval(Sharpness.pickWindow) }
+                if score >= Sharpness.sharpEnough { break }
             }
-            try? await Task.sleep(nanoseconds: 100_000_000)
+            if let pickUntil, Date() >= pickUntil { break }
+            try? await Task.sleep(nanoseconds: 40_000_000)
         }
-        print("[RayBan] Snapshot timed out")
         coolDownCamera()
-        return nil
+        guard let best else {
+            print("[RayBan] Snapshot timed out")
+            return nil
+        }
+        // Longest side 1280: plenty for Claude to read text, fewer bytes and tokens.
+        let jpeg = ImageScaling.jpeg(best.image, maxDimension: 1280, quality: jpegQuality)
+        latestFrame = jpeg
+        print("[RayBan] Snapshot: \(jpeg?.count ?? 0) bytes, sharpness \(Int(best.score)) (best of \(sampled))")
+        return jpeg
     }
 
     // MARK: - Photos (capture button)
