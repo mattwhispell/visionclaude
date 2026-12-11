@@ -67,6 +67,14 @@ On the PC (overnight agent):
 - `d693ae3` **Glasses session comes back by itself:** after the glasses were folded / in the case /
   out of range (or the 20 s start wait gave up), nothing restarted the session, so double-tap and
   glasses speech were dead until you switched sources. Now restarts when the glasses reappear.
+- `0a918fe` Offline host: the failed question is kept, so "no, the laptop" sends it (it used to
+  resend an older one); the notice offers the online computer. `27c9413`: same for "didn't reach".
+- `56541af` **Settings → Voice → Keep Screen On (Glasses)**, on by default (old behaviour). The app
+  never let the phone lock; with the glasses it's built to run locked. Try turning it off and
+  check double-tap still works with the phone locked in a pocket: if so, leave it off (battery).
+- `4108c34` **"Which computer am I on?"** / "who am I talking to" / "what's online": local answer.
+- `1c14909` Voice approvals: "stop"/"cancel" now deny (they used to end the conversation and leave
+  the approval open); 30 s to answer instead of 10.
 
 ## Decisions made without asking
 
@@ -101,6 +109,8 @@ On the PC (overnight agent):
       is read out when the app reconnects (needs the PC channel restarted on this branch).
 - [ ] Switch iPhone camera → glasses quickly: the iPhone's green camera dot goes away.
 - [ ] Take a phone call (or use Siri), hang up, double-tap the glasses: it listens.
+- [ ] "Which computer am I on?" → "You're talking to PC. Laptop is …".
+- [ ] With voice approvals on: answer "cancel" → denied.
 - [ ] Put the glasses in the case for a minute, take them out and put them on: double-tap works
       without touching the phone (allow ~5–10 s).
 
