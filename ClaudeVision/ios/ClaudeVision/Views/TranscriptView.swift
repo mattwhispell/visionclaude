@@ -15,6 +15,10 @@ struct TranscriptView: View {
                 .padding(.vertical, 12)
                 .padding(.horizontal, 4)
             }
+            .onAppear {
+                // A transcript restored at launch starts at its latest message, not the oldest.
+                if let last = messages.last { proxy.scrollTo(last.id, anchor: .bottom) }
+            }
             .onChange(of: messages.count) { _, _ in
                 if let last = messages.last {
                     withAnimation(.easeOut(duration: 0.3)) {
