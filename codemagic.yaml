@@ -11,7 +11,6 @@ workflows:
       vars:
         TEAM_ID: R5F9H85DL2 # Apple Team ID (not secret: it's in every app you sign)
         META_APP_ID: "0"    # 0 = Meta Developer Mode
-        CLIENT_TOKEN: ""
         HOMEBREW_NO_AUTO_UPDATE: 1
     scripts:
       - name: Generate Xcode project
