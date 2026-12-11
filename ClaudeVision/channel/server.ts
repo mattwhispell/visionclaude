@@ -28,6 +28,9 @@ import type { ServerWebSocket } from 'bun'
 
 // ── Config ──────────────────────────────────────────────────────────────────
 const PORT = Number(process.env.VISIONCLAUDE_PORT ?? 18790)
+// Bumped when the phone app relies on something new here; the app says when a computer's
+// channel is older (it needs a restart after `git pull`). 2: queued replies, "edit" messages.
+const SERVER_VERSION = 2
 const STATE_DIR = join(homedir(), '.claude', 'channels', 'visionclaude')
 const INBOX_DIR = join(STATE_DIR, 'inbox')    // images from phone
 const OUTBOX_DIR = join(STATE_DIR, 'outbox')  // files from Claude
@@ -583,6 +586,7 @@ Bun.serve({
     if (url.pathname === '/health') {
       return Response.json({
         status: 'ok',
+        version: SERVER_VERSION,
         mode: 'channel',
         clients: clients.size,
         tts: !!ELEVENLABS_KEY,

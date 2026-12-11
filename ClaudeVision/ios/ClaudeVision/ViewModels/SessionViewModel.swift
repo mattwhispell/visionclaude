@@ -206,6 +206,14 @@ class SessionViewModel: ObservableObject {
             }
         }
 
+        hostManager.onOutdatedServer = { [weak self] host, _ in
+            Task { @MainActor [weak self] in
+                self?.transcript.append(TranscriptMessage(
+                    role: .system,
+                    text: "\(host.name)'s VisionClaude channel is an older version. Restart it there (close and reopen its window) to get the latest fixes."))
+            }
+        }
+
         hostManager.onSendFailed = { [weak self] host in
             Task { @MainActor [weak self] in self?.questionNotDelivered(to: host) }
         }

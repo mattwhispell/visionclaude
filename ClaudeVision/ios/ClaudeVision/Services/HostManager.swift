@@ -16,6 +16,9 @@ final class HostManager: ObservableObject {
 
     /// A reply arrived from a host.
     var onReply: ((HostConfig, ChannelReply) -> Void)?
+    /// A host's channel server is older than this app expects (needs a restart after git pull).
+    var onOutdatedServer: ((HostConfig, Int) -> Void)?
+    private var versionChecked: Set<UUID> = []
     /// A host relayed a tool approval (voice approvals).
     var onPermission: ((HostConfig, PermissionRequest) -> Void)?
     /// A question to a host couldn't be delivered.
@@ -116,6 +119,14 @@ final class HostManager: ObservableObject {
         if connected { connectedIds.insert(id) } else { connectedIds.remove(id) }
         if connected {
             Task { await self.refreshContext(id) }
+            if !versionChecked.contains(id), let host = host(id: id) {
+                versionChecked.insert(id)
+                Task {
+                    guard let health = try? await ClaudeBridge.checkHealth(of: host) else { return }
+                    let version = health.version ?? 1
+                    if version < HealthResponse.expectedVersion { self.onOutdatedServer?(host, version) }
+                }
+            }
         }
         if !wasAny && anyConnected { onFirstConnection?() }
         if wasAny && !anyConnected { onAllDisconnected?() }

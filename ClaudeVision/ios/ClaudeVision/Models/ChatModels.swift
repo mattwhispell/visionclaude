@@ -23,6 +23,10 @@ struct HealthResponse: Decodable {
     let mode: String?         // channel mode
     let clients: Int?         // channel mode
     let tts: Bool?            // channel mode
+    let version: Int?         // channel server version (missing = 1)
+
+    /// The channel version this app expects; older servers work but miss newer features.
+    static let expectedVersion = 2
 }
 
 // Wrapper for decoding arbitrary JSON values
