@@ -31,6 +31,13 @@ class CameraManager: NSObject, ObservableObject, FrameSource {
     private let metadataOutput = AVCaptureMetadataOutput()
     private let processingQueue = DispatchQueue(label: "camera.processing")
     private let metadataQueue = DispatchQueue(label: "camera.metadata")
+    /// startRunning / stopRunning run here, in order, off the main thread (they block).
+    private let sessionQueue = DispatchQueue(label: "camera.session")
+    /// Set on the main thread: whether the camera should be on. A stop that comes before the
+    /// background start finishes used to be ignored, leaving the camera running.
+    private var wantsRunning = false
+    /// Reused for every frame (creating one per frame is expensive). Used on processingQueue.
+    private let ciContext = CIContext()
     private var lastCaptureTime: Date = .distantPast
     private var frameInterval: TimeInterval = 1.0
     private var jpegQuality: CGFloat = 0.5
@@ -60,7 +67,7 @@ class CameraManager: NSObject, ObservableObject, FrameSource {
     }
 
     func start() throws {
-        guard !isRunning else { return }
+        guard !wantsRunning else { return }
 
         if !isConfigured {
             captureSession.beginConfiguration()
@@ -130,22 +137,26 @@ class CameraManager: NSObject, ObservableObject, FrameSource {
             isConfigured = true
         }
 
+        wantsRunning = true
         connectionStatus = .connecting
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        sessionQueue.async { [weak self] in
             self?.captureSession.startRunning()
             DispatchQueue.main.async {
-                self?.isRunning = true
-                self?.connectionStatus = .connected
-                print("[Camera] Started — capturing frames every \(self?.frameInterval ?? 1)s")
+                guard let self, self.wantsRunning else { return } // stopped meanwhile
+                self.isRunning = true
+                self.connectionStatus = .connected
+                print("[Camera] Started — capturing frames every \(self.frameInterval)s")
             }
         }
     }
 
     func stop() {
-        guard isRunning else { return }
-        captureSession.stopRunning()
+        guard wantsRunning else { return }
+        wantsRunning = false
         isRunning = false
         connectionStatus = .disconnected
+        // Queued after any pending start, so a quick start-stop really ends stopped.
+        sessionQueue.async { [weak self] in self?.captureSession.stopRunning() }
     }
 
     func consumeFrame() -> Data? {
@@ -172,8 +183,7 @@ extension CameraManager: AVCaptureVideoDataOutputSampleBufferDelegate {
         guard let imageBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
 
         let ciImage = CIImage(cvPixelBuffer: imageBuffer)
-        let context = CIContext()
-        guard let cgImage = context.createCGImage(ciImage, from: ciImage.extent) else { return }
+        guard let cgImage = ciContext.createCGImage(ciImage, from: ciImage.extent) else { return }
 
         let uiImage = UIImage(cgImage: cgImage)
         // 1080p frames are larger than Claude needs: longest side 1280 keeps text readable.
