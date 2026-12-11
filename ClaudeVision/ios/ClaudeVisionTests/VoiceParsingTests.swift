@@ -153,3 +153,31 @@ final class BargeInTests: XCTestCase {
         XCTAssertNil(BargeIn.intent("that's good, now run the tests"))
     }
 }
+
+final class ReplyCommandTests: XCTestCase {
+    func testRepeat() {
+        for text in ["Repeat that", "say that again", "Sorry, what did you say?", "what was that",
+                     "can you repeat that please", "I didn't catch that", "Come again?", "wait, say that again",
+                     "one more time", "pardon?"] {
+            XCTAssertEqual(ReplyCommand.parse(text), .repeatLast, text)
+        }
+    }
+
+    func testShorterAndMoreDetail() {
+        XCTAssertEqual(ReplyCommand.parse("shorter"), .shorter)
+        XCTAssertEqual(ReplyCommand.parse("That's too long."), .shorter)
+        XCTAssertEqual(ReplyCommand.parse("give me the short version"), .shorter)
+        XCTAssertEqual(ReplyCommand.parse("TL;DR"), .shorter)
+        XCTAssertEqual(ReplyCommand.parse("Tell me more"), .moreDetail)
+        XCTAssertEqual(ReplyCommand.parse("can you go into more detail"), nil) // not a whole-phrase match: Claude handles it
+        XCTAssertEqual(ReplyCommand.parse("more detail please"), .moreDetail)
+        XCTAssertEqual(ReplyCommand.parse("elaborate on that"), .moreDetail)
+    }
+
+    func testQuestionsAreNotCommands() {
+        for text in ["what was that sign", "repeat the last command in the terminal", "make the font shorter",
+                     "what's this", "tell me more about the laptop's battery", "how long is the drive", ""] {
+            XCTAssertNil(ReplyCommand.parse(text), text)
+        }
+    }
+}

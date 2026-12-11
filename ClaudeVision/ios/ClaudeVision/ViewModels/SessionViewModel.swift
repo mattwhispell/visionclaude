@@ -242,6 +242,7 @@ class SessionViewModel: ObservableObject {
         print("[Session] Glasses on — reading the reply that came in meanwhile")
         let spoken = SpokenText.clean(missed.reply.spokenText)
         let from = hasMultipleHosts ? "\(missed.host.spokenName) replied" : "Claude replied"
+        lastSpoken = (text: spoken, hostId: missed.host.id as UUID?)
         if isListeningNow { stopListening() }
         state = .speaking
         speechManager.preferHighQualityOutput = usesGlassesSpeech
@@ -283,6 +284,7 @@ class SessionViewModel: ObservableObject {
             // Server-made (ElevenLabs) audio: a per-host tone stands in for the spoken name.
             if announce { playHostTone(for: host) }
             let fallback = SpokenText.clean(reply.spokenText)
+            lastSpoken = (text: fallback, hostId: host.id as UUID?)
             speechManager.playRemoteAudio(url: url, fallbackText: announce ? "\(host.spokenName): \(fallback)" : fallback) { [weak self] in
                 Task { @MainActor in self?.replyFinished() }
             }
@@ -292,6 +294,7 @@ class SessionViewModel: ObservableObject {
             // through high-quality Bluetooth audio instead of the headset (HFP) link.
             speechManager.preferHighQualityOutput = usesGlassesSpeech
             let spoken = SpokenText.clean(reply.spokenText)
+            lastSpoken = (text: spoken, hostId: host.id as UUID?)
             speechManager.speak(announce ? "\(host.spokenName): \(spoken)" : spoken)
             observeSpeechCompletion()
         }
@@ -932,6 +935,12 @@ class SessionViewModel: ObservableObject {
         }
         guard !isProcessing else { return }
 
+        // "Repeat that", "shorter", "more detail": about the last reply.
+        if let command = ReplyCommand.parse(text), lastSpoken != nil {
+            await handleReplyCommand(command)
+            return
+        }
+
         // Host commands ("switch to the laptop", "on the PC, …", "no, the PC") never reach Claude.
         if let command = HostRouting.parseCommand(text, hosts: config.hosts) {
             await handleHostCommand(command)
@@ -959,6 +968,29 @@ class SessionViewModel: ObservableObject {
             print("[Session] Routed to \(host.name) by recent activity (\(decision.projectPath ?? "no project"))")
         }
         await send(text, to: host, projectPath: decision.projectPath)
+    }
+
+    /// The last reply read out, for "repeat that" (and which host gave it, for "shorter").
+    private var lastSpoken: (text: String, hostId: UUID?)?
+
+    private func handleReplyCommand(_ command: ReplyCommand) async {
+        guard let last = lastSpoken else { return }
+        stopListening()
+        currentTranscription = ""
+        if command == .repeatLast {
+            print("[Session] Repeating the last reply locally")
+            transcript.append(TranscriptMessage(role: .system, text: "Repeating the last answer."))
+            state = .speaking
+            speechManager.preferHighQualityOutput = usesGlassesSpeech
+            speechManager.speak(last.text)
+            observeSpeechCompletion()
+            listenForBargeIn(over: last.text)
+            return
+        }
+        guard let instruction = command.instruction,
+              let host = config.host(id: last.hostId ?? lastQuestionHostId ?? hostManager.currentHostId) else { return }
+        // No new snapshot: it's about the answer, not what's in front of the camera.
+        await send(instruction, to: host, projectPath: nil, reuse: (nil, activeFrameSource == .rayBan ? "rayban" : "iphone"))
     }
 
     private func handleHostCommand(_ command: HostCommand) async {
@@ -1118,6 +1150,7 @@ class SessionViewModel: ObservableObject {
         lastQuestion = nil
         lastQuestionHostId = nil
         lastQuestionAt = nil
+        lastSpoken = nil
         errorMessage = nil
     }
 }
