@@ -75,6 +75,12 @@ On the PC (overnight agent):
 - `4108c34` **"Which computer am I on?"** / "who am I talking to" / "what's online": local answer.
 - `1c14909` Voice approvals: "stop"/"cancel" now deny (they used to end the conversation and leave
   the approval open); 30 s to answer instead of 10.
+- `d39a6fe` The channel reports a version on /health; when a computer's channel is older than the
+  app expects, the transcript says to restart it there.
+- `db2b214` A reply arriving **while you're talking** is held until you finish (≤ 15 s) instead of
+  cutting you off. After any reply, if a question is still pending, the app goes back to
+  "thinking" instead of listening.
+- `cb92df1` Restored transcript opens at the latest message.
 - `b4705eb` **Modes by voice:** "switch to mechanic mode", "plumber mode", "normal mode" (must end
   in "mode").
 
