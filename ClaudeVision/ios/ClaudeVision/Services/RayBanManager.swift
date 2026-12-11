@@ -642,6 +642,7 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
         photo.statePublisher.listen { [weak self] state in
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                print("[RayBan] Photo state: \(state)")
                 if state == .started, !self.photoRequested {
                     self.photoRequested = true
                     photo.capturePhoto(resolution: .full, quality: .high)
@@ -661,9 +662,22 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
         }.store(in: tokens)
         photo.start()
 
-        // Transfer of a full-size photo over Bluetooth can take a while.
-        let deadline = Date().addingTimeInterval(30)
-        while Date() < deadline, photoData == nil, !photoFailed {
+        // The first attempt has hung for the full wait every time, then the retry worked. If the
+        // photo camera never reaches .started, retry after 8 s instead of waiting 30 s; the
+        // "Photo state" log lines show which step hangs.
+        // Once the photo is requested, a full-size transfer over Bluetooth can take a while.
+        let startDeadline = Date().addingTimeInterval(8)
+        var transferDeadline: Date?
+        while photoData == nil, !photoFailed {
+            if photoRequested, transferDeadline == nil { transferDeadline = Date().addingTimeInterval(30) }
+            if let transferDeadline, Date() >= transferDeadline {
+                print("[RayBan] Photo requested but no data in 30 s")
+                break
+            }
+            if !photoRequested, Date() >= startDeadline {
+                print("[RayBan] Photo camera didn't start in 8 s")
+                break
+            }
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
         tokens.clear()

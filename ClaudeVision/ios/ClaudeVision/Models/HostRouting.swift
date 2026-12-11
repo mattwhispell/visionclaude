@@ -179,6 +179,34 @@ enum HostRouting {
 
     // MARK: - Routing unlabelled questions
 
+    /// The one host a question names anywhere in it ("switch to the laptop and fix that",
+    /// "why is the PC slow"), or nil if it names none or more than one.
+    /// Only the plain name and its spellings count here, not the loose mishearings
+    /// ("peace", "max", "work"), which are too common in ordinary sentences.
+    static func mentionedHost(in question: String, hosts: [HostConfig]) -> HostConfig? {
+        let padded = " " + normalize(question) + " "
+        let named = hosts.filter { host in
+            strictAliases(for: host.name).contains { padded.contains(" \($0) ") }
+        }
+        let ids = Set(named.map(\.id))
+        return ids.count == 1 ? named[0] : nil
+    }
+
+    private static func strictAliases(for name: String) -> [String] {
+        let base = normalize(name)
+        guard !base.isEmpty else { return [] }
+        let squashed = base.replacingOccurrences(of: " ", with: "")
+        var result: Set<String> = [base, squashed, base + "s", squashed + "s"]
+        if squashed.count <= 3, squashed.allSatisfy({ $0.isLetter }) {
+            result.insert(squashed.map(String.init).joined(separator: " "))
+        }
+        // Split spellings like "lap top" are safe; single-word mishearings are not.
+        for (key, extra) in commonMishearings where key == squashed || key == base {
+            result.formUnion(extra.filter { $0.contains(" ") && $0.replacingOccurrences(of: " ", with: "") == squashed })
+        }
+        return Array(result)
+    }
+
     /// Phrases that continue the previous exchange, so the question should go where the last one went.
     static let followUpCues: [String] = [
         // Not "this": "what's this?" is about what the camera sees, not the last exchange.
@@ -232,6 +260,7 @@ enum HostRouting {
     }
 
     /// Where an unlabelled question goes, in this order:
+    /// 0. a question that names exactly one host ("…on the laptop…") goes to it, online or not;
     /// 1. a follow-up (asked within `followUpWindow` of the last question, or with words like
     ///    "that", "it", "keep going") goes to the host that got the last question;
     /// 2. a clear keyword match with one host's recent activity goes to that host;
@@ -249,6 +278,11 @@ enum HostRouting {
         now: Date = Date(),
         followUpWindow: TimeInterval = 600
     ) -> RouteDecision? {
+        // 0. Named host: the user said which computer, so use it (an offline one fails visibly).
+        if let named = mentionedHost(in: question, hosts: hosts) {
+            return RouteDecision(hostId: named.id, reason: .explicit)
+        }
+
         let available = hosts.filter { online.contains($0.id) }
         guard !available.isEmpty else {
             // Nothing online: keep the user's choice so the send fails visibly on the right host.

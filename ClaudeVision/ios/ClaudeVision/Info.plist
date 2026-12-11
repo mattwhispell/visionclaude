@@ -78,7 +78,10 @@
 	<string>VisionClaude uses Bluetooth to receive audio from Meta Ray-Ban Smart Glasses.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
-		<key>NSAllowsLocalNetworking</key>
+		<!-- Hosts are reached over plain http at Tailscale (100.x) or LAN addresses, which
+		     NSAllowsLocalNetworking doesn't cover (uploads failed with -1022). Don't add
+		     NSAllowsLocalNetworking back: iOS then ignores NSAllowsArbitraryLoads. -->
+		<key>NSAllowsArbitraryLoads</key>
 		<true/>
 	</dict>
 	<key>MWDAT</key>

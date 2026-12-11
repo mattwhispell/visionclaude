@@ -102,6 +102,27 @@ final class HostRoutingTests: XCTestCase {
             lastHostId: nil, lastAskedAt: nil, currentHostId: nil, defaultHostId: nil))
     }
 
+    func testNamedHostBeatsFollowUp() {
+        let now = Date()
+        let decision = HostRouting.route(
+            question: "Switch to the laptop and try to fix that issue on there", hosts: hosts,
+            online: [pc.id, laptop.id], contexts: [:],
+            lastHostId: pc.id, lastAskedAt: now.addingTimeInterval(-30),
+            currentHostId: pc.id, defaultHostId: pc.id, now: now)
+        XCTAssertEqual(decision, RouteDecision(hostId: laptop.id, reason: .explicit))
+    }
+
+    func testNamedHostSpellings() {
+        XCTAssertEqual(HostRouting.mentionedHost(in: "why is the P.C. so slow", hosts: hosts)?.id, pc.id)
+        XCTAssertEqual(HostRouting.mentionedHost(in: "open the lap top browser", hosts: hosts)?.id, laptop.id)
+    }
+
+    func testNamedHostIgnoresLooseMishearingsAndAmbiguity() {
+        XCTAssertNil(HostRouting.mentionedHost(in: "read this piece of paper", hosts: hosts))
+        XCTAssertNil(HostRouting.mentionedHost(in: "I think it's on the PC, not the laptop", hosts: hosts))
+        XCTAssertNil(HostRouting.mentionedHost(in: "what's on the screen", hosts: hosts))
+    }
+
     func testNormalize() {
         XCTAssertEqual(HostRouting.normalize("On the P.C., run it!"), "on the p c run it")
     }

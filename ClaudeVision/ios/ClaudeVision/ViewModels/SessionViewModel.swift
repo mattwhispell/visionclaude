@@ -683,19 +683,55 @@ class SessionViewModel: ObservableObject {
     }
 
     private func stopListening() {
+        clearGlassesHold()
         speechManager.stopListening()
         rayBanManager.stopTranscribing()
         listeningVia = nil
     }
 
+    /// Glasses speech already marked final, waiting to see whether the user keeps talking.
+    private var glassesHeldText = ""
+    private var glassesPauseTimer: Timer?
+
+    private func clearGlassesHold() {
+        glassesPauseTimer?.invalidate()
+        glassesPauseTimer = nil
+        glassesHeldText = ""
+    }
+
+    /// The glasses' recognizer marks a segment final at its own short pause, which cut people
+    /// off mid-thought. A final segment is held instead, and the question is sent only after
+    /// the user's pause setting passes with no new speech; anything said meanwhile is appended.
     private func handleGlassesTranscription(_ text: String, isFinal: Bool) {
         guard listeningVia == .glasses else { return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         if glassesUtteranceStartedAt == nil { glassesUtteranceStartedAt = Date() }
-        currentTranscription = trimmed
-        warmCameraIfAddressed(trimmed)
-        if isFinal { utteranceEnded(trimmed) }
+        // Some results repeat the held text, others only carry the new segment.
+        let combined: String
+        if glassesHeldText.isEmpty || trimmed.lowercased().hasPrefix(glassesHeldText.lowercased()) {
+            combined = trimmed
+        } else {
+            combined = glassesHeldText + " " + trimmed
+        }
+        currentTranscription = combined
+        warmCameraIfAddressed(combined)
+        glassesPauseTimer?.invalidate()
+        glassesPauseTimer = nil
+        guard isFinal else { return }
+
+        glassesHeldText = combined
+        print("[Session] Glasses segment final, waiting \(config.speechPauseThreshold)s for more")
+        // If the recognizer stopped after its final result, start it again to catch the rest.
+        if !rayBanManager.isTranscribing { rayBanManager.startTranscribing() }
+        glassesPauseTimer = Timer.scheduledTimer(withTimeInterval: config.speechPauseThreshold, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.listeningVia == .glasses, !self.glassesHeldText.isEmpty else { return }
+                let text = self.glassesHeldText
+                self.clearGlassesHold()
+                self.utteranceEnded(text)
+            }
+        }
     }
 
     /// Whether this question will probably want a snapshot (so the camera is worth warming up).
@@ -834,7 +870,9 @@ class SessionViewModel: ObservableObject {
             errorMessage = "Add a computer in Settings → Hosts first."
             return
         }
-        if decision.reason == .context {
+        if decision.reason == .explicit {
+            print("[Session] Routed to \(host.name): the question names it")
+        } else if decision.reason == .context {
             print("[Session] Routed to \(host.name) by recent activity (\(decision.projectPath ?? "no project"))")
         }
         await send(text, to: host, projectPath: decision.projectPath)
