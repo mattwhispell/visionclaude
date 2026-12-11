@@ -21,7 +21,7 @@ import {
   ListToolsRequestSchema,
   CallToolRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js'
-import { readFileSync, writeFileSync, appendFileSync, mkdirSync, statSync, copyFileSync, existsSync, unlinkSync } from 'fs'
+import { readFileSync, writeFileSync, appendFileSync, mkdirSync, statSync, copyFileSync, existsSync, unlinkSync, readdirSync, renameSync } from 'fs'
 import { homedir, networkInterfaces } from 'os'
 import { join, extname, basename } from 'path'
 import type { ServerWebSocket } from 'bun'
@@ -112,6 +112,43 @@ function logActivity(entry: ActivityEntry) {
 }
 
 function nextId() { return `vc${Date.now()}-${++seq}` }
+
+/** Only the two sources the app sends; anything else (it ends up in a file name) is 'iphone'. */
+function cleanSource(s: unknown): 'iphone' | 'rayban' {
+  return s === 'rayban' ? 'rayban' : 'iphone'
+}
+
+// ── Housekeeping ────────────────────────────────────────────────────────────
+// Phone photos (inbox) and TTS audio / attachments (outbox) are only needed for a while;
+// memories keep their own copies. Old files are deleted at start and every 6 hours.
+const KEEP_FILES_MS = 7 * 24 * 60 * 60 * 1000
+function pruneOldFiles(dir: string, maxAgeMs = KEEP_FILES_MS): number {
+  let removed = 0
+  let names: string[] = []
+  try { names = readdirSync(dir) } catch { return 0 }
+  const cutoff = Date.now() - maxAgeMs
+  for (const name of names) {
+    const path = join(dir, name)
+    try {
+      const st = statSync(path)
+      if (st.isFile() && st.mtimeMs < cutoff) { unlinkSync(path); removed++ }
+    } catch {}
+  }
+  return removed
+}
+
+/** phone.log: keep the current file under ~5 MB, with one older file beside it. */
+const PHONE_LOG = join(STATE_DIR, 'phone.log')
+const PHONE_LOG_MAX = 5 * 1024 * 1024
+let phoneLogChecks = 0
+function appendPhoneLog(line: string) {
+  if (++phoneLogChecks % 200 === 1) {
+    try {
+      if (statSync(PHONE_LOG).size > PHONE_LOG_MAX) renameSync(PHONE_LOG, PHONE_LOG + '.1')
+    } catch {}
+  }
+  appendFileSync(PHONE_LOG, line)
+}
 
 function broadcast(m: WireOut) {
   const data = JSON.stringify(m)
@@ -545,8 +582,9 @@ Bun.serve({
 
     // ── Token endpoint (localhost only — so user can grab it) ────────
     if (url.pathname === '/token') {
-      const reqHost = req.headers.get('host') ?? ''
-      const isLocal = reqHost.startsWith('localhost') || reqHost.startsWith('127.0.0.1')
+      // Decided by the connection's address: the Host header is whatever the client says.
+      const addr = server.requestIP(req)?.address ?? ''
+      const isLocal = addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1'
       if (!isLocal) {
         return Response.json({ error: 'token only available from localhost' }, { status: 403 })
       }
@@ -582,13 +620,14 @@ Bun.serve({
         const form = await req.formData()
         const id = String(form.get('id') ?? nextId())
         const text = String(form.get('text') ?? '')
-        const source = (String(form.get('source') ?? 'iphone')) as 'iphone' | 'rayban'
+        const source = cleanSource(form.get('source'))
         const f = form.get('image') ?? form.get('file')
 
         let image: { path: string; name: string } | undefined
         if (f instanceof File && f.size > 0) {
           mkdirSync(INBOX_DIR, { recursive: true })
-          const ext = extname(f.name).toLowerCase() || '.jpg'
+          const named = extname(f.name).toLowerCase()
+          const ext = IMAGE_EXTS.has(named) ? named : '.jpg'
           const path = join(INBOX_DIR, `${Date.now()}-${source}${ext}`)
           writeFileSync(path, Buffer.from(await f.arrayBuffer()))
           image = { path, name: f.name }
@@ -605,7 +644,7 @@ Bun.serve({
       return (async () => {
         const body = await req.json() as { text?: string; source?: string; id?: string }
         const id = body.id ?? nextId()
-        const source = (body.source ?? 'iphone') as 'iphone' | 'rayban'
+        const source = cleanSource(body.source)
         const text = body.text ?? ''
         deliver(id, text, source)
         logActivity({ ts: new Date().toISOString(), direction: 'in', source, text: text.slice(0, 100) })
@@ -728,9 +767,8 @@ Bun.serve({
         }
 
         // The phone's glasses/session log lines, for debugging without a Mac.
-        // shortcut: the file grows unbounded, add rotation if it gets big
         if (msg.type === 'log') {
-          appendFileSync(join(STATE_DIR, 'phone.log'), `${new Date().toISOString()} ${String(msg.text ?? '').slice(0, 500)}\n`)
+          appendPhoneLog(`${new Date().toISOString()} ${String(msg.text ?? '').slice(0, 500)}\n`)
           return
         }
 
@@ -744,7 +782,7 @@ Bun.serve({
         }
 
         const id = msg.id ?? nextId()
-        const source = (msg.source ?? 'iphone') as 'iphone' | 'rayban'
+        const source = cleanSource(msg.source)
 
         // If image is included as base64, save to disk
         let image: { path: string; name: string } | undefined
@@ -766,6 +804,13 @@ Bun.serve({
     },
   },
 })
+
+function housekeeping() {
+  const removed = pruneOldFiles(INBOX_DIR) + pruneOldFiles(OUTBOX_DIR)
+  if (removed) log(`🧹 removed ${removed} file(s) older than 7 days from inbox/outbox`)
+}
+housekeeping()
+setInterval(housekeeping, 6 * 60 * 60 * 1000)
 
 log(`🚀 VisionClaude channel running on http://0.0.0.0:${PORT}`)
 log(`   WebSocket: ws://localhost:${PORT}/ws`)
