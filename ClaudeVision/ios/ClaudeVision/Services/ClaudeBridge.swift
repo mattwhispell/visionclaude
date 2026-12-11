@@ -372,7 +372,10 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
     private func startPingTimer() {
         pingTimer?.invalidate()
         pingTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
-            self?.checkAlive()
+            // Only ping open sockets: reconnecting a dropped one is attemptReconnect's job
+            // (with backoff) and HostManager's retry timer's.
+            guard let self, self.isConnected else { return }
+            self.checkAlive()
         }
     }
 
