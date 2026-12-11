@@ -538,12 +538,28 @@ class SessionViewModel: ObservableObject {
     /// A question is coming: touchpad double-tap, "Hey Meta, start <app>", or the mic button.
     /// No wake word needed; the camera starts now so the snapshot is ready when they finish.
     func pushToTalk() {
-        guard isConnected, state != .thinking else { return }
+        // Say why nothing happens instead of ignoring the tap: a silent tap feels like a missed one.
+        guard isConnected else {
+            print("[Session] Double-tap ignored: not connected")
+            Earcons.shared.play(.error)
+            return
+        }
+        guard state != .thinking else {
+            print("[Session] Double-tap ignored: still waiting for a reply")
+            Earcons.shared.play(.thinking)
+            return
+        }
         if speechManager.isSpeaking { speechManager.stopSpeaking() }
+        if Earcons.shared.isPrompting { return } // a second tap while "Yeah?" plays
         openFollowUpWindow()
         if activeFrameSource == .rayBan && cameraLikelyNeeded(nil) { rayBanManager.warmUpCamera() }
-        Earcons.shared.play(.listening) // played on the glasses
-        startListening()
+        stopListening() // so the mic doesn't hear "Yeah?"
+        state = .listening
+        // "Yeah?" on the glasses, then the mic opens.
+        Earcons.shared.sayListening { [weak self] in
+            guard let self, self.isConnected, self.state == .listening else { return }
+            self.startListening()
+        }
     }
 
     private func endListening() {
@@ -571,6 +587,7 @@ class SessionViewModel: ObservableObject {
     /// Starts listening when it's wanted but not working; stops it when it's no longer wanted.
     private func checkListener() {
         rayBanManager.checkTranscriptionHealth()
+        if Earcons.shared.isPrompting { return } // "Yeah?" is playing; the mic opens after it
         // While an approval waits, keep listening for the answer even though a question is pending.
         let awaitingApproval = pendingApproval != nil && state == .listening
         guard !isProcessing || awaitingApproval, state != .speaking, state != .thinking, !speechManager.isSpeaking else { return }

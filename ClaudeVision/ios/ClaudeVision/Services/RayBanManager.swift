@@ -63,6 +63,9 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
     private let deviceTokens = ListenerTokenBag()
     private let invocationTokens = ListenerTokenBag()
     private var inputsTask: Task<Void, Never>?
+    private var inputRearmTask: Task<Void, Never>?
+    /// Re-arms since touchpad input was last active (see rearmInputs).
+    private var inputRestarts = 0
     private var deviceMonitorTask: Task<Void, Never>?
     private var registrationTask: Task<Void, Never>?
     private var startTask: Task<Void, Never>?
@@ -382,14 +385,20 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
             inputs = newInputs
             newInputs.statePublisher.listen { [weak self] state in
                 Task { @MainActor [weak self] in
+                    guard let self else { return }
                     print("[RayBan] Inputs state: \(state.description)")
-                    self?.inputsActive = state == .active
+                    let wasActive = self.inputsActive
+                    self.inputsActive = state == .active
+                    if state == .active { self.inputRestarts = 0 }
+                    // Dropped on its own (our removeInputs clears these listeners first): re-arm.
+                    if wasActive && state == .inactive { self.rearmInputs() }
                 }
             }.store(in: inputTokens)
             newInputs.errorPublisher.listen { [weak self] error in
                 Task { @MainActor [weak self] in
                     print("[RayBan] Inputs error: \(error.description)")
                     self?.inputsActive = false
+                    self?.rearmInputs()
                 }
             }.store(in: inputTokens)
 
@@ -409,7 +418,26 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
         }
     }
 
+    /// Touchpad input stopped by itself (the cause of "double-tap sometimes does nothing"):
+    /// add it again after a moment. Gives up after a few tries until it comes back active.
+    private func rearmInputs() {
+        guard inputRearmTask == nil, inputRestarts < 3 else { return }
+        inputRestarts += 1
+        let gen = generation
+        inputRearmTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(self?.inputRestarts ?? 1) * 1_500_000_000)
+            guard let self else { return }
+            self.inputRearmTask = nil
+            guard !Task.isCancelled, self.generation == gen, !self.inputsActive,
+                  let session = self.deviceSession, session.state == .started else { return }
+            print("[RayBan] Re-arming touchpad input (try \(self.inputRestarts))")
+            self.addInputs(on: session)
+        }
+    }
+
     private func removeInputs() {
+        inputRearmTask?.cancel()
+        inputRearmTask = nil
         inputsTask?.cancel()
         inputsTask = nil
         inputTokens.clear()
