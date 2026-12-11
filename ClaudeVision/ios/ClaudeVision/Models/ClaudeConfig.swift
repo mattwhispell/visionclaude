@@ -12,6 +12,8 @@ struct ClaudeConfig: Codable {
     // Optional so configs saved before this setting existed still decode (a missing key
     // would otherwise reset every setting to its default).
     var wakeWordSetting: Bool?
+    /// Apple voice for spoken replies (identifier); nil = best downloaded English voice.
+    var appleVoiceId: String?
     var glassesSpeechSetting: Bool?
     var hostList: [HostConfig]?
     var defaultHostIdSetting: UUID?

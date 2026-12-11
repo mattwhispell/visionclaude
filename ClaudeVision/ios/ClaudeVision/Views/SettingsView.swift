@@ -1,5 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import AVFoundation
 
 struct SettingsView: View {
     @Binding var config: ClaudeConfig
@@ -19,6 +20,7 @@ struct SettingsView: View {
     @State private var showImporter = false
     @State private var exportData: Data?
     @State private var backupMessage: String?
+    @State private var voicePreview = AVSpeechSynthesizer()
 
     // Anthropic brand accent
     private let accentColor = Color(red: 232/255, green: 123/255, blue: 53/255)
@@ -559,12 +561,16 @@ struct SettingsView: View {
                 settingIcon("speaker.wave.3.fill", color: .green)
                 Text("TTS Provider")
                 Spacer()
-                Text(config.elevenLabsAPIKey.isEmpty ? "Apple (Basic)" : "ElevenLabs")
+                Text(config.elevenLabsAPIKey.isEmpty ? "Apple" : "ElevenLabs")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4)
                     .background(.fill.tertiary, in: Capsule())
+            }
+
+            if config.elevenLabsAPIKey.isEmpty {
+                appleVoicePicker
             }
         } header: {
             Label("Voice & Speech", systemImage: "mic.circle")
@@ -622,6 +628,42 @@ struct SettingsView: View {
             backupMessage = "Settings loaded. Tap Connect to use them."
         } catch {
             backupMessage = "Load failed: \(error.localizedDescription)"
+        }
+    }
+
+    // MARK: - Apple voice
+
+    /// Installed English voices, best quality first. More (Premium/Enhanced) can be downloaded
+    /// in iOS Settings → Accessibility → Spoken Content → Voices → English.
+    private var appleVoices: [AVSpeechSynthesisVoice] {
+        AVSpeechSynthesisVoice.speechVoices()
+            .filter { $0.language.hasPrefix("en") }
+            .sorted { ($0.quality.rawValue, $1.name) > ($1.quality.rawValue, $0.name) }
+    }
+
+    private func voiceLabel(_ voice: AVSpeechSynthesisVoice) -> String {
+        let quality = voice.quality == .premium ? "Premium" : voice.quality == .enhanced ? "Enhanced" : "Default"
+        return "\(voice.name) (\(voice.language), \(quality))"
+    }
+
+    private var appleVoicePicker: some View {
+        Picker(selection: $config.appleVoiceId) {
+            Text("Automatic (best installed)").tag(String?.none)
+            ForEach(appleVoices, id: \.identifier) { voice in
+                Text(voiceLabel(voice)).tag(String?.some(voice.identifier))
+            }
+        } label: {
+            HStack(spacing: 14) {
+                settingIcon("person.wave.2.fill", color: .green)
+                Text("Voice")
+            }
+        }
+        .onChange(of: config.appleVoiceId) { _, newValue in
+            // Let them hear it right away.
+            let sample = AVSpeechUtterance(string: "Hi, this is how I'll sound.")
+            sample.voice = newValue.flatMap(AVSpeechSynthesisVoice.init(identifier:)) ?? SpeechManager.bestAppleVoice()
+            voicePreview.stopSpeaking(at: .immediate)
+            voicePreview.speak(sample)
         }
     }
 

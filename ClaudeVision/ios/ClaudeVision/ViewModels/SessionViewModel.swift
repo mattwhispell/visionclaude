@@ -31,6 +31,7 @@ class SessionViewModel: ObservableObject {
                 voiceId: config.elevenLabsVoiceId
             )
             speechManager.setVoice(config.elevenLabsVoiceId)
+            speechManager.appleVoiceId = config.appleVoiceId
             speechManager.setPauseThreshold(config.speechPauseThreshold)
             rayBanManager.wantsGlassesSpeech = config.glassesSpeechEnabled
             Earcons.shared.isEnabled = config.soundCuesEnabled
@@ -93,6 +94,7 @@ class SessionViewModel: ObservableObject {
         Earcons.shared.isEnabled = config.soundCuesEnabled
         rayBanManager.startMonitoringRegistration()
         startListenerWatchdog()
+        speechManager.appleVoiceId = config.appleVoiceId
         speechManager.configureElevenLabs(
             apiKey: config.elevenLabsAPIKey,
             voiceId: config.elevenLabsVoiceId

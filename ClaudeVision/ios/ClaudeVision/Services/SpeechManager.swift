@@ -416,9 +416,12 @@ class SpeechManager: NSObject, ObservableObject {
         }
     }
 
+    /// Chosen in Settings; nil (or a voice that's no longer installed) = the best downloaded one.
+    var appleVoiceId: String?
+
     private func speakWithApple(_ text: String) {
         let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = Self.bestAppleVoice()
+        utterance.voice = appleVoiceId.flatMap(AVSpeechSynthesisVoice.init(identifier:)) ?? Self.bestAppleVoice()
         utterance.rate = AVSpeechUtteranceDefaultSpeechRate
 
         currentAppleUtterance = utterance
