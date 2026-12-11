@@ -1086,7 +1086,13 @@ class SessionViewModel: ObservableObject {
             rayBanManager.coolDownCamera()
             transcript.append(TranscriptMessage(role: .user, text: text, hostName: host.name))
             Earcons.shared.play(.error)
-            speakNotice("\(host.spokenName) is offline. Is its VisionClaude window open?")
+            // Kept, so "no, the laptop" sends this question there (it used to resend an older one).
+            lastQuestion = (text, reuse?.image, activeFrameSource == .rayBan ? "rayban" : "iphone")
+            if let other = config.hosts.first(where: { $0.id != host.id && hostManager.isConnected($0.id) }) {
+                speakNotice("\(host.spokenName) is offline. Say \"no, \(other.spokenName)\" to ask \(other.spokenName) instead.")
+            } else {
+                speakNotice("\(host.spokenName) is offline. Is its VisionClaude window open?")
+            }
             return
         }
         state = .thinking
