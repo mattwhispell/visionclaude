@@ -34,8 +34,9 @@ For a Claude Code agent picking this up on the user's laptop. The user will say 
 
 ## Build and install
 
-- **No local Xcode build is needed.** GitHub Actions → **Build unsigned IPA** (`.github/workflows/build-ipa.yml`), run on `main`.
-  - Inputs: `team_id` (required, the user's Apple Team ID); `meta_app_id` (default `0`) and `client_token` (default empty); leave both at their defaults for Developer Mode.
+- **No local Xcode build is needed.** GitHub Actions → **Build unsigned IPA** (`.github/workflows/build-ipa.yml`) runs on every push to `main` (the only branch) and builds an installable IPA plus the unit tests.
+  - A manual run takes inputs: `team_id` (defaults to the user's Apple Team ID, `R5F9H85DL2`); `meta_app_id` (default `0`) and `client_token` (default empty); leave both at their defaults for Developer Mode.
+  - `codemagic.yaml` is a manual-only backup for when GitHub has no macOS runners free.
   - The workflow picks the newest Xcode 26 (the toolkit needs 26.4 or newer) and runs `xcodegen generate`.
   - It builds unsigned, then ad-hoc signs with the entitlements file and zips the IPA.
 - **Install:** download the `ClaudeVision-ipa` artifact and sideload it with Sideloadly. On a free account the app expires after 7 days and must be re-sideloaded.

@@ -1,5 +1,9 @@
 # Overnight handoff (2026-12-10): multi-host + polish, working alone
 
+> **Out of date (2026-12-11):** the overnight branches were merged into `main` and deleted, and CI
+> now builds pushes to `main` only. Agree on a branch and CI setup with the user before another
+> overnight run.
+
 For a Claude Code agent on the user's always-on Windows PC (Tailscale host `beast`). The user said
 something like "pull and go" and went to bed. **Nobody will answer questions until morning.** Work
 through this file in order until your usage limit stops you, which will happen mid-task, so keep

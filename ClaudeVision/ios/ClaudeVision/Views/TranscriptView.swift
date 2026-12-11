@@ -74,6 +74,23 @@ struct MessageBubble: View {
                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
 
+                // Picture attached to a reply (e.g. where something was put)
+                if let imageURL = message.imageURL {
+                    AsyncImage(url: imageURL) { phase in
+                        if let image = phase.image {
+                            image.resizable().scaledToFit()
+                        } else if phase.error != nil {
+                            Label("Photo unavailable", systemImage: "photo")
+                                .font(.system(size: 11))
+                                .foregroundColor(.gray)
+                        } else {
+                            ProgressView()
+                        }
+                    }
+                    .frame(maxWidth: 220, maxHeight: 220)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+
                 // Message text
                 Text(message.text)
                     .font(.system(size: 14))

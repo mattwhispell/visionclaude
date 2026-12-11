@@ -523,7 +523,7 @@ struct SettingsView: View {
                     settingIcon("speaker.wave.1", color: .green)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Sound Cues")
-                        Text("Quiet sounds for listening, sent, reply and errors, and a soft tick while Claude thinks.")
+                        Text("\"Yeah?\" when it starts listening, a double beep when your question is sent, and quiet sounds for replies, errors and while Claude thinks.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

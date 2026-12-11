@@ -3,17 +3,18 @@
 name: Build unsigned IPA
 
 on:
-  # Every push to an overnight/* branch is compiled, so an agent without a Mac can check its work.
-  # Those builds use a placeholder Team ID: install IPAs only from a manual run.
+  # Every push to main builds an installable IPA with the default Team ID below, and runs the tests.
   push:
-    branches: ["overnight/**"]
+    branches: ["main"]
     # Log and doc updates don't change the app.
     paths-ignore: ["**/*.md"]
+  # A manual run can override the Team ID (e.g. in a fork).
   workflow_dispatch:
     inputs:
       team_id:
         description: Your Apple Team ID (Meta's glasses toolkit reads it from Info.plist)
-        required: true
+        required: false
+        default: "R5F9H85DL2"
       meta_app_id:
         description: Meta Wearables App ID (leave 0 for Developer Mode)
         required: false
@@ -45,7 +46,8 @@ jobs:
       - name: Build (no code signing)
         working-directory: ClaudeVision/ios
         env:
-          TEAM_ID: ${{ inputs.team_id || 'PUSHBUILD0' }}
+          # Apple Team ID: not secret (it's in every app you sign); same as codemagic.yaml.
+          TEAM_ID: ${{ inputs.team_id || 'R5F9H85DL2' }}
           META_APP_ID: ${{ inputs.meta_app_id }}
           CLIENT_TOKEN: ${{ inputs.client_token }}
         run: |

@@ -9,7 +9,7 @@ import AVFoundation
 final class Earcons {
     enum Cue: CaseIterable {
         case listening   // rising two notes
-        case sent        // one soft high note
+        case sent        // two quick bright beeps: question sent
         case reply       // falling two notes
         case error       // two low notes
         case thinking    // very soft tick, repeated while waiting
@@ -21,13 +21,47 @@ final class Earcons {
     private var sounds: [Cue: Data] = [:]
     private var players: [AVAudioPlayer] = []
 
+    /// Speaks the short "Yeah?" that says the glasses are listening.
+    private let synthesizer = AVSpeechSynthesizer()
+    private let promptDelegate = PromptDelegate()
+    /// True while "Yeah?" is playing: don't start the mic yet, or it hears it.
+    private(set) var isPrompting = false
+
     private init() {
         for cue in Cue.allCases { sounds[cue] = Self.render(cue) }
+        synthesizer.delegate = promptDelegate
+    }
+
+    /// Says "Yeah?" and calls `done` when it has finished (at once if cues are off).
+    func sayListening(done: @escaping @MainActor () -> Void) {
+        guard isEnabled else { done(); return }
+        synthesizer.stopSpeaking(at: .immediate)
+        let utterance = AVSpeechUtterance(string: "Yeah?")
+        utterance.voice = SpeechManager.bestAppleVoice()
+        utterance.rate = AVSpeechUtteranceDefaultSpeechRate * 1.1
+        utterance.postUtteranceDelay = 0.05
+        isPrompting = true
+        promptDelegate.onFinish = { [weak self] in
+            Task { @MainActor in
+                guard let self, self.isPrompting else { return }
+                self.isPrompting = false
+                done()
+            }
+        }
+        synthesizer.speak(utterance)
+        // Safety net: if the synthesizer never reports back, listen anyway.
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard let self, self.isPrompting else { return }
+            self.isPrompting = false
+            self.synthesizer.stopSpeaking(at: .immediate)
+            done()
+        }
     }
 
     func play(_ cue: Cue) {
         guard isEnabled, let data = sounds[cue], let player = try? AVAudioPlayer(data: data) else { return }
-        player.volume = cue == .thinking ? 0.25 : 0.5
+        player.volume = cue == .thinking ? 0.25 : (cue == .sent ? 0.7 : 0.5)
         player.prepareToPlay()
         player.play()
         // Keep it alive until it's done; drop finished ones.
@@ -43,7 +77,7 @@ final class Earcons {
     private static func notes(for cue: Cue) -> [(Double, Double)] {
         switch cue {
         case .listening: return [(660, 0.07), (990, 0.09)]
-        case .sent: return [(1175, 0.06)]
+        case .sent: return [(1319, 0.06), (1319, 0.08)] // "got it": two quick bright beeps
         case .reply: return [(880, 0.07), (660, 0.09)]
         case .error: return [(330, 0.1), (262, 0.14)]
         case .thinking: return [(523, 0.04)]
@@ -81,5 +115,18 @@ final class Earcons {
         data.append(contentsOf: Array("data".utf8)); append(byteCount)
         for sample in samples { append(sample) }
         return data
+    }
+}
+
+/// Reports when the spoken "Yeah?" finishes (or is cut off).
+private final class PromptDelegate: NSObject, AVSpeechSynthesizerDelegate, @unchecked Sendable {
+    var onFinish: (() -> Void)?
+
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        onFinish?()
+    }
+
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        onFinish?()
     }
 }
