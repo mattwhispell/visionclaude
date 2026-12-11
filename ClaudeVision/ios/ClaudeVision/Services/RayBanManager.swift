@@ -86,6 +86,10 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
 
     /// How long to wait for the glasses to show up before giving up.
     private let deviceWaitTimeout: TimeInterval = 20
+    /// The app wants a glasses session (between start() and stop()). When the session ends
+    /// because the glasses went away, it's started again when they're back.
+    private var wantsSession = false
+    private var restartTask: Task<Void, Never>?
 
     // Snapshot state
     private var warmStartedAt: Date?
@@ -177,6 +181,7 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
                 self.glassesName = deviceId != nil ? "Ray-Ban Meta" : "No Device"
                 print("[RayBan] Active device: \(deviceId.map { "\($0)" } ?? "none")")
                 if let deviceId { self.startVoiceInvocations(on: deviceId) }
+                if deviceId != nil { self.restartSessionIfWanted(after: 1) }
             }
         }
     }
@@ -214,6 +219,7 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
     /// Starts the device session and readies the camera, touchpad and speech recognition.
     /// Nothing streams until a snapshot or transcription is requested.
     func start() throws {
+        wantsSession = true
         guard !isRunning, startTask == nil, deviceSession == nil else { return }
 
         if Wearables.shared.registrationState == .registered {
@@ -294,6 +300,9 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
                     if case .error = self.connectionStatus {} else {
                         self.connectionStatus = .disconnected
                     }
+                    // Folded, in the case, out of range: try again in a bit (and when the
+                    // device comes back, see startDeviceMonitoring).
+                    self.restartSessionIfWanted(after: 5)
                 case .idle, .starting, .stopping:
                     if !self.isRunning { self.connectionStatus = .connecting }
                 @unknown default:
@@ -763,7 +772,24 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
 
     // MARK: - Stop
 
+    /// Starts the session again if the app wants one and none is running or starting.
+    private func restartSessionIfWanted(after seconds: Double) {
+        guard wantsSession, restartTask == nil else { return }
+        restartTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            guard let self else { return }
+            self.restartTask = nil
+            guard !Task.isCancelled, self.wantsSession, self.hasActiveDevice,
+                  !self.isRunning, self.startTask == nil, self.deviceSession == nil else { return }
+            print("[RayBan] Glasses are back, restarting the session")
+            try? self.start()
+        }
+    }
+
     func stop() {
+        wantsSession = false
+        restartTask?.cancel()
+        restartTask = nil
         generation += 1
         startTask?.cancel()
         startTask = nil
