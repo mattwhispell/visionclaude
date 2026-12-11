@@ -57,6 +57,16 @@ On the PC (overnight agent):
 - `0264159` Routing ignores activity older than 48 h (old laptop work no longer steals questions).
 - `128fc22` iPhone camera: a quick start→stop (switching to the glasses) could leave it running;
   start/stop are now ordered on one queue. One CIContext reused instead of one per frame.
+- `fbd1779`, `84181e8` Coming back to the foreground pings every host and reopens dropped ones.
+- `6f740bd` Replies the server held are read as "While you were disconnected, PC said: …".
+- `42c9e52` **Phone speech race:** the cancelled recognition task's error arrived after the new task
+  started and stopped it (mic flapped off right after starting; first words lost).
+- `48c1498` **Deaf after a phone call / Siri:** iOS often ends an interruption without
+  `.shouldResume`; the app never cleared its "interrupted" flag, and the watchdog even turned off
+  a double-tap's listening. Fixed; interruption handling also moved to the main thread.
+- `d693ae3` **Glasses session comes back by itself:** after the glasses were folded / in the case /
+  out of range (or the 20 s start wait gave up), nothing restarted the session, so double-tap and
+  glasses speech were dead until you switched sources. Now restarts when the glasses reappear.
 
 ## Decisions made without asking
 
@@ -90,6 +100,9 @@ On the PC (overnight agent):
 - [ ] Ask something long, turn on airplane mode before it answers, turn it off after: the answer
       is read out when the app reconnects (needs the PC channel restarted on this branch).
 - [ ] Switch iPhone camera → glasses quickly: the iPhone's green camera dot goes away.
+- [ ] Take a phone call (or use Siri), hang up, double-tap the glasses: it listens.
+- [ ] Put the glasses in the case for a minute, take them out and put them on: double-tap works
+      without touching the phone (allow ~5–10 s).
 
 ---
 
