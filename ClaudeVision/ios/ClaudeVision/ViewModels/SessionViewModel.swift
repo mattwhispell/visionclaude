@@ -49,7 +49,8 @@ class SessionViewModel: ObservableObject {
     }
 
     // Frame sources
-    @Published var activeFrameSource: FrameSourceType = .iPhone {
+    /// Starts on the glasses; the iPhone camera is a manual switch.
+    @Published var activeFrameSource: FrameSourceType = .rayBan {
         didSet { switchFrameSource() }
     }
     @Published var frameSourceStatus: FrameSourceStatus = .disconnected
@@ -497,6 +498,9 @@ class SessionViewModel: ObservableObject {
     /// Connects to every host at once (WebSocket → each computer's Claude Code session).
     func connect() async {
         errorMessage = nil
+        // Look for the glasses right away instead of waiting for a computer to answer
+        // (start() ignores repeat calls, so the later start on first connection is harmless).
+        if activeFrameSource == .rayBan { startActiveFrameSource() }
         hostManager.setHosts(config.hosts, defaultId: config.defaultHostId)
         hostManager.connectAll()
 
