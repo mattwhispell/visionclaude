@@ -304,7 +304,9 @@ class SessionViewModel: ObservableObject {
         }
         // Say which computer is talking when it isn't the one you'd expect.
         let expected = lastAnsweringHostId ?? hostManager.currentHostId
-        let announce = multi && expected != host.id
+        // A reply the server held while the phone was disconnected: say so, and name the host.
+        let late = (reply.lateSeconds ?? 0) >= 20
+        let announce = (multi && expected != host.id) || late
         lastAnsweringHostId = host.id
         replyAskedQuestion = reply.spokenText.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?")
         Task { await hostManager.refreshContext(host.id) }
@@ -334,7 +336,12 @@ class SessionViewModel: ObservableObject {
             speechManager.preferHighQualityOutput = usesGlassesSpeech
             let spoken = SpokenText.clean(reply.spokenText)
             lastSpoken = (text: spoken, hostId: host.id as UUID?)
-            speechManager.speak(announce ? "\(host.spokenName): \(spoken)" : spoken)
+            let from = multi ? host.spokenName : "Claude"
+            if late {
+                speechManager.speak("While you were disconnected, \(from) said: \(spoken)")
+            } else {
+                speechManager.speak(announce ? "\(host.spokenName): \(spoken)" : spoken)
+            }
             observeSpeechCompletion()
         }
         listenForBargeIn(over: reply.spokenText)

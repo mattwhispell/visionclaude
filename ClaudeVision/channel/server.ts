@@ -173,7 +173,12 @@ function sendReply(m: WireOut): boolean {
 function flushUndelivered(ws: ServerWebSocket<unknown>) {
   const now = Date.now()
   const fresh = undelivered.splice(0).filter(r => now - r.at < REPLY_QUEUE_MS)
-  for (const r of fresh) ws.send(r.data)
+  for (const r of fresh) {
+    // Tell the phone how late it is, so it can say "while you were away".
+    const msg = JSON.parse(r.data)
+    msg.late_seconds = Math.round((now - r.at) / 1000)
+    ws.send(JSON.stringify(msg))
+  }
   if (fresh.length) log(`📬 delivered ${fresh.length} reply(ies) sent while the phone was away`)
 }
 

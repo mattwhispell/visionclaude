@@ -172,8 +172,10 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
                 let speak = (json["speak"] as? String).flatMap { $0.isEmpty ? nil : $0 }
                 let fullAudioUrl = (json["audio_url"] as? String).flatMap { self.host.fileURL($0) }
                 let imageUrl = (json["image_url"] as? String).flatMap { self.host.fileURL($0) }
-                print("[Bridge] \(self.host.name) reply: \(replyText.prefix(80))...")
-                self.onReply?(ChannelReply(text: replyText, speak: speak, audioURL: fullAudioUrl, imageURL: imageUrl))
+                let late = (json["late_seconds"] as? NSNumber)?.intValue
+                print("[Bridge] \(self.host.name) reply\(late.map { " (\($0)s late)" } ?? ""): \(replyText.prefix(80))...")
+                self.onReply?(ChannelReply(text: replyText, speak: speak, audioURL: fullAudioUrl, imageURL: imageUrl,
+                                           lateSeconds: late))
 
             case "edit":
                 let editText = json["text"] as? String ?? ""
@@ -430,6 +432,8 @@ struct ChannelReply {
     var audioURL: URL?
     /// A picture Claude attached (e.g. the photo of where something was put).
     var imageURL: URL?
+    /// Set when the server held the reply because the phone wasn't connected.
+    var lateSeconds: Int?
 
     var spokenText: String { speak ?? text }
 }
