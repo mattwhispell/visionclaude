@@ -3,9 +3,10 @@
 name: Build unsigned IPA
 
 on:
-  # Every push to main builds an installable IPA with the default Team ID below, and runs the tests.
+  # Every push to main or an overnight/* branch builds an installable IPA with the default Team ID
+  # below and runs the tests, so an agent without a Mac can check its work.
   push:
-    branches: ["main"]
+    branches: ["main", "overnight/**"]
     # Log and doc updates don't change the app.
     paths-ignore: ["**/*.md"]
   # A manual run can override the Team ID (e.g. in a fork).

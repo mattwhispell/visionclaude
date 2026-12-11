@@ -754,7 +754,11 @@ class SessionViewModel: ObservableObject {
     private func handleGlassesTranscription(_ text: String, isFinal: Bool) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if let speaking = bargeInSpeech, listeningVia == nil {
-            guard BargeIn.shouldInterrupt(heard: trimmed, speaking: speaking, isFinal: isFinal) else { return }
+            guard BargeIn.shouldInterrupt(heard: trimmed, speaking: speaking, isFinal: isFinal) else {
+                // The recognizer can stop after a final result; keep listening for the rest of the reply.
+                if isFinal && !rayBanManager.isTranscribing { rayBanManager.startTranscribing() }
+                return
+            }
             bargeIn()
         }
         guard listeningVia == .glasses else { return }
