@@ -263,7 +263,9 @@ enum HostRouting {
     /// 0. a question that names exactly one host ("…on the laptop…") goes to it, online or not;
     /// 1. a follow-up (asked within `followUpWindow` of the last question, or with words like
     ///    "that", "it", "keep going") goes to the host that got the last question;
-    /// 2. a clear keyword match with one host's recent activity goes to that host;
+    /// 2. a clear keyword match with one host's recent activity goes to that host, unless the
+    ///    user picked the current host themselves (`currentChosen`: "switch to …" or the host
+    ///    chip), which beats guessing from activity;
     /// 3. otherwise the current host, then the default, then the first online host.
     /// Hosts that are offline are skipped at every step.
     static func route(
@@ -274,6 +276,7 @@ enum HostRouting {
         lastHostId: UUID?,
         lastAskedAt: Date?,
         currentHostId: UUID?,
+        currentChosen: Bool = false,
         defaultHostId: UUID?,
         now: Date = Date(),
         followUpWindow: TimeInterval = 600
@@ -297,8 +300,10 @@ enum HostRouting {
             if recent || isFollowUp(question) { return RouteDecision(hostId: last, reason: .followUp) }
         }
 
-        // 2. Activity match (only meaningful with more than one host to choose from)
-        if available.count > 1 {
+        // 2. Activity match (only meaningful with more than one host to choose from, and never
+        //    over a host the user picked: "switch to the PC" must stick).
+        let pickedByUser = currentChosen && isAvailable(currentHostId)
+        if available.count > 1, !pickedByUser {
             let asked = keywords(question)
             let scored = available.map { host -> (HostConfig, Int) in
                 let note = contexts[host.id] ?? .empty

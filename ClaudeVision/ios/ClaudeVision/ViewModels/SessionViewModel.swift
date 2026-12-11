@@ -80,6 +80,9 @@ class SessionViewModel: ObservableObject {
     /// Which host got the last question, and when (follow-ups go to the same host).
     private var lastQuestionHostId: UUID?
     private var lastQuestionAt: Date?
+    /// The user picked the current host themselves ("switch to …", the host chip), so routing
+    /// by recent activity mustn't override it.
+    private var currentHostChosen = false
     /// The host that answered last: a reply from a different one is announced by name.
     private var lastAnsweringHostId: UUID?
     /// The host we're waiting on for an answer.
@@ -187,8 +190,12 @@ class SessionViewModel: ObservableObject {
     }
 
     /// The host picked for unlabelled questions (tap the host chip, or say "switch to …").
+    /// The user's pick beats follow-up and activity routing until they pick another.
     func selectHost(_ id: UUID) {
         hostManager.currentHostId = id
+        currentHostChosen = true
+        lastQuestionHostId = nil // the next question shouldn't follow the old host
+        lastAnsweringHostId = id
     }
 
     var currentHost: HostConfig? { config.host(id: currentHostId) ?? config.defaultHost }
@@ -414,6 +421,7 @@ class SessionViewModel: ObservableObject {
         hostManager.connectAll()
 
         // Start on the default host, or the first one that's online.
+        currentHostChosen = false
         if let note = await hostManager.chooseCurrentHost(defaultId: config.defaultHostId), hasMultipleHosts {
             speakNotice(note)
         }
@@ -933,6 +941,7 @@ class SessionViewModel: ObservableObject {
             lastHostId: lastQuestionHostId,
             lastAskedAt: lastQuestionAt,
             currentHostId: hostManager.currentHostId,
+            currentChosen: currentHostChosen,
             defaultHostId: config.defaultHostId
         )
         guard let decision, let host = config.host(id: decision.hostId) else {
@@ -953,9 +962,7 @@ class SessionViewModel: ObservableObject {
         switch command {
         case .switchTo(let id):
             guard let host = config.host(id: id) else { return }
-            hostManager.currentHostId = id
-            lastQuestionHostId = nil // the next question shouldn't follow the old host
-            lastAnsweringHostId = id
+            selectHost(id)
             let online = hostManager.isConnected(id)
             speakNotice(online ? "Switched to \(host.spokenName)." : "Switched to \(host.spokenName), but it's offline right now.")
         case .ask(let id, let question):

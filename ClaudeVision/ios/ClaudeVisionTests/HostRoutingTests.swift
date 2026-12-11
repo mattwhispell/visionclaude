@@ -78,6 +78,33 @@ final class HostRoutingTests: XCTestCase {
         XCTAssertEqual(decision, RouteDecision(hostId: laptop.id, reason: .context, projectPath: project))
     }
 
+    /// "switch to the PC" must stick even when the laptop's recent activity matches the question.
+    func testChosenHostBeatsActivityMatch() {
+        let project = "C:/Users/me/code/visionclaude"
+        let laptopNote = HostContext(
+            projects: [.init(path: project)],
+            files: nil,
+            prompts: [.init(text: "fix the routing bug in HostRouting", cwd: project)])
+        let decision = HostRouting.route(
+            question: "run the visionclaude tests", hosts: hosts, online: [pc.id, laptop.id],
+            contexts: [laptop.id: laptopNote, pc.id: .empty],
+            lastHostId: nil, lastAskedAt: nil, currentHostId: pc.id, currentChosen: true, defaultHostId: pc.id)
+        XCTAssertEqual(decision, RouteDecision(hostId: pc.id, reason: .current))
+    }
+
+    /// A chosen host that's offline doesn't block the activity match.
+    func testOfflineChosenHostStillAllowsActivityMatch() {
+        let project = "C:/Users/me/code/visionclaude"
+        let laptopNote = HostContext(projects: [.init(path: project)], files: nil, prompts: nil)
+        let mac = HostConfig(name: "Mac", host: "mac.local")
+        let decision = HostRouting.route(
+            question: "run the visionclaude tests", hosts: hosts + [mac], online: [laptop.id, mac.id],
+            contexts: [laptop.id: laptopNote],
+            lastHostId: nil, lastAskedAt: nil, currentHostId: pc.id, currentChosen: true, defaultHostId: pc.id)
+        XCTAssertEqual(decision?.hostId, laptop.id)
+        XCTAssertEqual(decision?.reason, .context)
+    }
+
     func testNoMatchUsesCurrentHost() {
         let decision = HostRouting.route(
             question: "what time is it", hosts: hosts, online: [pc.id, laptop.id], contexts: [:],
