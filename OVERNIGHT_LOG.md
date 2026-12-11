@@ -75,6 +75,8 @@ On the PC (overnight agent):
 - `4108c34` **"Which computer am I on?"** / "who am I talking to" / "what's online": local answer.
 - `1c14909` Voice approvals: "stop"/"cancel" now deny (they used to end the conversation and leave
   the approval open); 30 s to answer instead of 10.
+- `b4705eb` **Modes by voice:** "switch to mechanic mode", "plumber mode", "normal mode" (must end
+  in "mode").
 
 ## Decisions made without asking
 
@@ -111,6 +113,7 @@ On the PC (overnight agent):
 - [ ] Take a phone call (or use Siri), hang up, double-tap the glasses: it listens.
 - [ ] "Which computer am I on?" → "You're talking to PC. Laptop is …".
 - [ ] With voice approvals on: answer "cancel" → denied.
+- [ ] "Switch to mechanic mode" → "Mechanic mode." and the pill moves; "normal mode" goes back.
 - [ ] Put the glasses in the case for a minute, take them out and put them on: double-tap works
       without touching the phone (allow ~5–10 s).
 
