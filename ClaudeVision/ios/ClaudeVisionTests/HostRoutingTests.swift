@@ -171,6 +171,22 @@ final class HostRoutingTests: XCTestCase {
         XCTAssertNil(HostRouting.mentionedHost(in: "what's on the screen", hosts: hosts))
     }
 
+    func testStatusCommand() {
+        XCTAssertEqual(HostRouting.parseCommand("Which computer am I on?", hosts: hosts), .status)
+        XCTAssertEqual(HostRouting.parseCommand("who am I talking to", hosts: hosts), .status)
+        XCTAssertNil(HostRouting.parseCommand("which computer should I buy", hosts: hosts))
+    }
+
+    func testStatusSentence() {
+        XCTAssertEqual(HostRouting.statusSentence(current: pc, hosts: hosts, online: [pc.id, laptop.id]),
+                       "You're talking to PC. Laptop is online too.")
+        XCTAssertEqual(HostRouting.statusSentence(current: pc, hosts: hosts, online: [laptop.id]),
+                       "You're set to PC, but it's offline. Laptop is online too.")
+        XCTAssertEqual(HostRouting.statusSentence(current: laptop, hosts: hosts, online: [laptop.id]),
+                       "You're talking to Laptop. PC is offline.")
+        XCTAssertEqual(HostRouting.statusSentence(current: nil, hosts: [], online: []), "No computer is set up yet.")
+    }
+
     func testNormalize() {
         XCTAssertEqual(HostRouting.normalize("On the P.C., run it!"), "on the p c run it")
     }

@@ -1060,6 +1060,9 @@ class SessionViewModel: ObservableObject {
         case .ask(let id, let question):
             guard let host = config.host(id: id) else { return }
             await send(question, to: host, projectPath: nil)
+        case .status:
+            speakNotice(HostRouting.statusSentence(current: currentHost, hosts: config.hosts,
+                                                   online: hostManager.connectedIds))
         case .resendLast(let id):
             guard let host = config.host(id: id) else { return }
             guard let last = lastQuestion else {

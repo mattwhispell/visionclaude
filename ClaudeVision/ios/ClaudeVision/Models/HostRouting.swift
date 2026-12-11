@@ -8,6 +8,8 @@ enum HostCommand: Equatable {
     case ask(UUID, String)
     /// "no, the PC": send the last question again, to that host.
     case resendLast(UUID)
+    /// "which computer am I on?": say the current host and which ones are online.
+    case status
 }
 
 /// Why a question went to the host it did.
@@ -107,6 +109,7 @@ enum HostRouting {
         guard !hosts.isEmpty else { return nil }
         let words = normalize(text).split(separator: " ").map(String.init)
         guard !words.isEmpty else { return nil }
+        if statusPhrases.contains(words.joined(separator: " ")) { return .status }
 
         // Try every split "<verb phrase> <host name> <rest>" with host names up to 3 words long.
         func hostAt(_ start: Int) -> (HostConfig, Int)? {
@@ -175,6 +178,33 @@ enum HostRouting {
             }
         }
         return nil
+    }
+
+    /// Whole utterances that ask which computer is listening (normalised).
+    static let statusPhrases: Set<String> = [
+        "which computer", "which computer am i on", "which computer am i using", "which computer is this",
+        "what computer am i on", "what computer am i talking to", "which computer am i talking to",
+        "who am i talking to", "who am i talking with", "where am i connected", "what am i connected to",
+        "which host", "which host am i on", "what host am i on", "connection status", "are you connected",
+        "is the pc online", "is the laptop online", "what's online", "whats online", "which computers are online",
+    ]
+
+    /// The sentence for `.status`.
+    static func statusSentence(current: HostConfig?, hosts: [HostConfig], online: Set<UUID>) -> String {
+        guard let current else { return "No computer is set up yet." }
+        let others = hosts.filter { $0.id != current.id }
+        var sentence = online.contains(current.id)
+            ? "You're talking to \(current.spokenName)."
+            : "You're set to \(current.spokenName), but it's offline."
+        let up = others.filter { online.contains($0.id) }.map(\.spokenName)
+        let down = others.filter { !online.contains($0.id) }.map(\.spokenName)
+        if !up.isEmpty { sentence += " \(list(up)) \(up.count == 1 ? "is" : "are") online too." }
+        if !down.isEmpty { sentence += " \(list(down)) \(down.count == 1 ? "is" : "are") offline." }
+        return sentence
+    }
+
+    private static func list(_ names: [String]) -> String {
+        names.count <= 1 ? (names.first ?? "") : names.dropLast().joined(separator: ", ") + " and " + names.last!
     }
 
     // MARK: - Routing unlabelled questions
