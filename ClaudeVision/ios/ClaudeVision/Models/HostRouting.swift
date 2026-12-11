@@ -306,14 +306,14 @@ enum HostRouting {
         if available.count > 1, !pickedByUser {
             let asked = keywords(question)
             let scored = available.map { host -> (HostConfig, Int) in
-                let note = contexts[host.id] ?? .empty
+                let note = (contexts[host.id] ?? .empty).recent(now: now)
                 return (host, asked.intersection(keywords(for: note)).count)
             }.sorted { $0.1 > $1.1 }
             if let top = scored.first, top.1 > 0 {
                 let second = scored.count > 1 ? scored[1].1 : 0
                 // A clear winner: nobody else matched, or it matched at least twice as much.
                 if second == 0 || top.1 >= second * 2 {
-                    let project = bestProject(for: question, in: contexts[top.0.id] ?? .empty)
+                    let project = bestProject(for: question, in: (contexts[top.0.id] ?? .empty).recent(now: now))
                     return RouteDecision(hostId: top.0.id, reason: .context, projectPath: project)
                 }
             }

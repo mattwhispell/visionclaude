@@ -105,6 +105,27 @@ final class HostRoutingTests: XCTestCase {
         XCTAssertEqual(decision?.reason, .context)
     }
 
+    /// Work from days ago doesn't pull a question away from the current host.
+    func testStaleActivityIsIgnored() {
+        let now = HostContext.parseDate("2026-12-11T05:00:00.000Z")!
+        let project = "C:/Users/me/code/visionclaude"
+        let laptopNote = HostContext(
+            projects: [.init(path: project, lastActive: "2026-12-07T05:00:00.000Z")],
+            files: nil,
+            prompts: [.init(text: "fix the visionclaude tests", cwd: project, at: "2026-12-07T05:00:00Z")])
+        let decision = HostRouting.route(
+            question: "run the visionclaude tests", hosts: hosts, online: [pc.id, laptop.id],
+            contexts: [laptop.id: laptopNote], lastHostId: nil, lastAskedAt: nil,
+            currentHostId: pc.id, defaultHostId: pc.id, now: now)
+        XCTAssertEqual(decision, RouteDecision(hostId: pc.id, reason: .current))
+
+        let fresh = HostContext(projects: [.init(path: project, lastActive: "2026-12-11T04:30:00.000Z")], files: nil, prompts: nil)
+        XCTAssertEqual(HostRouting.route(
+            question: "run the visionclaude tests", hosts: hosts, online: [pc.id, laptop.id],
+            contexts: [laptop.id: fresh], lastHostId: nil, lastAskedAt: nil,
+            currentHostId: pc.id, defaultHostId: pc.id, now: now)?.hostId, laptop.id)
+    }
+
     func testNoMatchUsesCurrentHost() {
         let decision = HostRouting.route(
             question: "what time is it", hosts: hosts, online: [pc.id, laptop.id], contexts: [:],

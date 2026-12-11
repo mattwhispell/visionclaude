@@ -96,4 +96,27 @@ struct HostContext: Codable, Equatable {
     var updated: String?
 
     static let empty = HostContext()
+
+    /// How long activity counts for routing: older work shouldn't pull questions to a host.
+    static let recentWindow: TimeInterval = 48 * 60 * 60
+
+    /// The note without entries older than `window` (entries without a time are kept).
+    func recent(now: Date = Date(), window: TimeInterval = HostContext.recentWindow) -> HostContext {
+        func fresh(_ stamp: String?) -> Bool {
+            guard let stamp, let date = Self.parseDate(stamp) else { return true }
+            return now.timeIntervalSince(date) <= window
+        }
+        return HostContext(
+            projects: projects?.filter { fresh($0.lastActive) },
+            files: files?.filter { fresh($0.at) },
+            prompts: prompts?.filter { fresh($0.at) },
+            updated: updated)
+    }
+
+    /// ISO 8601 as JavaScript writes it ("2026-12-11T05:49:22.156Z"), with or without fractions.
+    static func parseDate(_ text: String) -> Date? {
+        let withFractions = ISO8601DateFormatter()
+        withFractions.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return withFractions.date(from: text) ?? ISO8601DateFormatter().date(from: text)
+    }
 }
