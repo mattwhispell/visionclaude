@@ -64,7 +64,7 @@ struct TranscriptMessage: Identifiable {
     /// A picture attached to a reply, loaded from the computer.
     let imageURL: URL?
 
-    enum Role {
+    enum Role: Equatable {
         case user
         case assistant
         /// A note from the app itself ("Switched to Laptop"), never sent to Claude.
@@ -72,10 +72,10 @@ struct TranscriptMessage: Identifiable {
     }
 
     init(role: Role, text: String, toolCalls: [ToolCallResult] = [], hostName: String? = nil, thumbnail: Data? = nil,
-         imageURL: URL? = nil) {
+         imageURL: URL? = nil, timestamp: Date = Date()) {
         self.role = role
         self.text = text
-        self.timestamp = Date()
+        self.timestamp = timestamp
         self.toolCalls = toolCalls
         self.hostName = hostName
         self.thumbnail = thumbnail

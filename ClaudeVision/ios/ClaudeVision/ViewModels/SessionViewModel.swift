@@ -96,6 +96,7 @@ class SessionViewModel: ObservableObject {
 
     init(config: ClaudeConfig = ClaudeConfig.load()) {
         self.config = config
+        transcript = TranscriptStore.load()
         hostManager.setHosts(config.hosts, defaultId: config.defaultHostId)
         setupBindings()
         setupHostCallbacks()
@@ -177,6 +178,13 @@ class SessionViewModel: ObservableObject {
         hostManager.$currentHostId
             .receive(on: RunLoop.main)
             .assign(to: &$currentHostId)
+
+        // Keep the transcript between launches (written a second after it stops changing).
+        $transcript
+            .dropFirst()
+            .debounce(for: .seconds(1), scheduler: RunLoop.main)
+            .sink { TranscriptStore.save($0) }
+            .store(in: &cancellables)
     }
 
     // MARK: - Host Callbacks
