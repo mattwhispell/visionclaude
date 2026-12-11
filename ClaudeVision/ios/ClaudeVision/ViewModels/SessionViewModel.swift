@@ -1192,7 +1192,11 @@ class SessionViewModel: ObservableObject {
         waitTimeoutTask?.cancel()
         if state == .thinking { state = isConnected ? .idle : .disconnected }
         Earcons.shared.play(.error)
-        speakNotice("That didn't reach \(host.spokenName). Try again in a moment.")
+        if let other = config.hosts.first(where: { $0.id != host.id && hostManager.isConnected($0.id) }) {
+            speakNotice("That didn't reach \(host.spokenName). Say \"no, \(other.spokenName)\" to ask \(other.spokenName) instead.")
+        } else {
+            speakNotice("That didn't reach \(host.spokenName). Try again in a moment.")
+        }
     }
 
     private func observeSpeechCompletion() {
