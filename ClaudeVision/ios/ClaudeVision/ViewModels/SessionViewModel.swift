@@ -629,6 +629,7 @@ class SessionViewModel: ObservableObject {
         }
         if speechManager.isSpeaking { speechManager.stopSpeaking() }
         if Earcons.shared.isPrompting { return } // a second tap while "Yeah?" plays
+        audioInterrupted = false // the user asked to talk: an interruption that never reported its end is over
         openFollowUpWindow()
         if activeFrameSource == .rayBan && cameraLikelyNeeded(nil) { rayBanManager.warmUpCamera() }
         stopListening() // so the mic doesn't hear "Yeah?"
@@ -920,6 +921,7 @@ class SessionViewModel: ObservableObject {
             .store(in: &cancellables)
 
         NotificationCenter.default.publisher(for: .audioInterruptionBegan)
+            .receive(on: RunLoop.main) // posted from the audio session's thread
             .sink { [weak self] _ in
                 self?.audioInterrupted = true
                 self?.stopListening()
@@ -930,6 +932,7 @@ class SessionViewModel: ObservableObject {
 
         // The watchdog resumes listening once the interruption (e.g. a phone call) is over.
         NotificationCenter.default.publisher(for: .audioInterruptionEnded)
+            .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.audioInterrupted = false }
             .store(in: &cancellables)
     }

@@ -132,13 +132,14 @@ class AudioSessionManager {
         case .began:
             NotificationCenter.default.post(name: .audioInterruptionBegan, object: nil)
         case .ended:
-            if let optionsValue = userInfo[AVAudioSessionInterruptionOptionKey] as? UInt {
-                let options = AVAudioSession.InterruptionOptions(rawValue: optionsValue)
-                if options.contains(.shouldResume) {
-                    try? configureForVoiceChat()
-                    NotificationCenter.default.post(name: .audioInterruptionEnded, object: nil)
-                }
+            // Always report the end: iOS often leaves out .shouldResume (after a call, Siri,
+            // an alarm), and the app then stayed deaf. Listening here is started by the user
+            // (or hands-free mode they turned on), so resuming it is what they expect.
+            let optionsValue = userInfo[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+            if AVAudioSession.InterruptionOptions(rawValue: optionsValue).contains(.shouldResume) {
+                try? configureForVoiceChat()
             }
+            NotificationCenter.default.post(name: .audioInterruptionEnded, object: nil)
         @unknown default:
             break
         }
