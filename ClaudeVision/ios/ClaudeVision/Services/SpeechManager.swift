@@ -100,6 +100,7 @@ class AudioDataPlayer: NSObject, AVAudioPlayerDelegate {
             player?.play()
         } catch {
             print("[AudioPlayer] Error: \(error)")
+            self.completion = nil // so a later stop() doesn't call it a second time
             completion()
         }
     }
@@ -360,18 +361,31 @@ class SpeechManager: NSObject, ObservableObject {
         isSpeaking = false
     }
 
-    /// Play TTS audio from a remote URL (used in channel mode where server generates TTS)
-    func playRemoteAudio(url: URL, completion: @escaping () -> Void) {
+    /// Play TTS audio from a remote URL (used in channel mode where server generates TTS).
+    /// If the audio can't be fetched, `fallbackText` is spoken with the phone's voice instead,
+    /// so the reply isn't lost; `completion` is then not called (watch `isSpeaking`).
+    func playRemoteAudio(url: URL, fallbackText: String? = nil, completion: @escaping () -> Void) {
         speechGeneration += 1
         let generation = speechGeneration
         isSpeaking = true
+        func fallBack() {
+            guard generation == speechGeneration else { return } // stopped meanwhile
+            if let fallbackText, !fallbackText.isEmpty {
+                print("[Speech] Speaking the reply with the phone voice instead")
+                speakWithApple(fallbackText)
+            } else {
+                finishedSpeaking(generation: generation)
+                completion()
+            }
+        }
         Task {
             do {
-                let (data, response) = try await URLSession.shared.data(from: url)
+                var request = URLRequest(url: url)
+                request.timeoutInterval = 15
+                let (data, response) = try await URLSession.shared.data(for: request)
                 guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
                     print("[Speech] Remote audio fetch failed")
-                    self.finishedSpeaking(generation: generation)
-                    completion()
+                    fallBack()
                     return
                 }
                 guard generation == self.speechGeneration else { return } // stopped meanwhile
@@ -385,8 +399,7 @@ class SpeechManager: NSObject, ObservableObject {
                 }
             } catch {
                 print("[Speech] Remote audio error: \(error)")
-                self.finishedSpeaking(generation: generation)
-                completion()
+                fallBack()
             }
         }
     }

@@ -282,9 +282,11 @@ class SessionViewModel: ObservableObject {
         if let url = reply.audioURL {
             // Server-made (ElevenLabs) audio: a per-host tone stands in for the spoken name.
             if announce { playHostTone(for: host) }
-            speechManager.playRemoteAudio(url: url) { [weak self] in
+            let fallback = SpokenText.clean(reply.spokenText)
+            speechManager.playRemoteAudio(url: url, fallbackText: announce ? "\(host.spokenName): \(fallback)" : fallback) { [weak self] in
                 Task { @MainActor in self?.replyFinished() }
             }
+            observeSpeechCompletion() // also covers the fallback voice, which doesn't call back
         } else {
             // With glasses speech recognition the phone mic isn't needed, so play
             // through high-quality Bluetooth audio instead of the headset (HFP) link.
@@ -488,6 +490,9 @@ class SessionViewModel: ObservableObject {
     // MARK: - Interrupt
 
     func interruptSpeaking() {
+        // Before stopSpeaking, so replyFinished doesn't start listening too (it would start
+        // again 0.3 s later), as bargeIn() does.
+        state = .listening
         speechManager.stopSpeaking()
         openFollowUpWindow()
         print("[Session] Speaking interrupted by user — resuming listening")
@@ -1078,14 +1083,20 @@ class SessionViewModel: ObservableObject {
         }
     }
 
+    /// Calls replyFinished once the current speech ends. One subscription at a time: each
+    /// reply used to add one to `cancellables` that was never removed.
+    private var speechCompletion: AnyCancellable?
+
     private func observeSpeechCompletion() {
-        speechManager.$isSpeaking
+        speechCompletion = speechManager.$isSpeaking
             .dropFirst()
             .filter { !$0 }
             .first()
             .receive(on: RunLoop.main)
-            .sink { [weak self] _ in self?.replyFinished() }
-            .store(in: &cancellables)
+            .sink { [weak self] _ in
+                self?.speechCompletion = nil
+                self?.replyFinished()
+            }
     }
 
     /// Claude finished speaking: open the follow-up window and, in hands-free mode, listen again.
