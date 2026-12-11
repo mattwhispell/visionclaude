@@ -20,6 +20,7 @@ struct ClaudeConfig: Codable {
     var snapshotModeSetting: SnapshotMode?
     var followUpWindowSetting: Double?
     var soundCuesSetting: Bool?
+    var keepScreenOnWithGlassesSetting: Bool?
 
     /// When to attach a camera snapshot. Auto by default: only for questions that sound visual.
     var snapshotMode: SnapshotMode {
@@ -31,6 +32,14 @@ struct ClaudeConfig: Codable {
     var followUpWindow: Double {
         get { followUpWindowSetting ?? 10 }
         set { followUpWindowSetting = newValue }
+    }
+
+    /// Keep the screen from locking while the glasses are the source (the old behaviour, on by
+    /// default). Off saves phone battery if everything keeps working with the phone locked.
+    /// The screen always stays on for the iPhone camera.
+    var keepScreenOnWithGlasses: Bool {
+        get { keepScreenOnWithGlassesSetting ?? true }
+        set { keepScreenOnWithGlassesSetting = newValue }
     }
 
     /// Short sounds for listening, sent, reply and error.

@@ -162,9 +162,9 @@ struct ContentView: View {
         .animation(.easeInOut(duration: 0.2), value: viewModel.state)
         .animation(.easeInOut(duration: 0.2), value: viewModel.errorMessage != nil)
         .animation(.easeInOut(duration: 0.25), value: viewModel.codeToastMessage != nil)
-        .onAppear {
-            UIApplication.shared.isIdleTimerDisabled = true
-        }
+        .onAppear { updateIdleTimer() }
+        .onChange(of: viewModel.activeFrameSource) { _, _ in updateIdleTimer() }
+        .onChange(of: viewModel.config.keepScreenOnWithGlasses) { _, _ in updateIdleTimer() }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
         }
@@ -176,6 +176,12 @@ struct ContentView: View {
                 await viewModel.connect()
             }
         }
+    }
+
+    /// The screen stays on for the iPhone camera, and with the glasses unless turned off in Settings.
+    private func updateIdleTimer() {
+        UIApplication.shared.isIdleTimerDisabled =
+            viewModel.activeFrameSource == .iPhone || viewModel.config.keepScreenOnWithGlasses
     }
 
     // MARK: - Camera Layer

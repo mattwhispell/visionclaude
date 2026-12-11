@@ -518,6 +518,19 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
+            Toggle(isOn: $config.keepScreenOnWithGlasses) {
+                HStack(spacing: 14) {
+                    settingIcon("sun.max", color: .orange)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Keep Screen On (Glasses)")
+                        Text("Stops the phone from locking while you use the glasses. Turn off to save phone battery; check that double-tap still works with the phone locked.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .tint(accentColor)
+
             Toggle(isOn: $config.soundCuesEnabled) {
                 HStack(spacing: 14) {
                     settingIcon("speaker.wave.1", color: .green)
