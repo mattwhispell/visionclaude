@@ -1,0 +1,55 @@
+# Codemagic build: same steps as .github/workflows/build-ipa.yml, as a backup for when GitHub has
+# no macOS runners free. Start it by hand in Codemagic; download ClaudeVision.ipa from the build's
+# artifacts and sideload it with Sideloadly (which re-signs it with your Apple ID).
+workflows:
+  ios-unsigned-ipa:
+    name: Build unsigned IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 40
+    environment:
+      xcode: latest # the Meta glasses toolkit 1.x needs Xcode 26.4 or newer
+      vars:
+        TEAM_ID: R5F9H85DL2 # Apple Team ID (not secret: it's in every app you sign)
+        META_APP_ID: "0"    # 0 = Meta Developer Mode
+        CLIENT_TOKEN: ""
+        HOMEBREW_NO_AUTO_UPDATE: 1
+    scripts:
+      - name: Generate Xcode project
+        script: |
+          xcodebuild -version
+          cd ClaudeVision/ios
+          command -v xcodegen || brew install xcodegen
+          xcodegen generate
+      - name: Build (no code signing)
+        script: |
+          set -o pipefail
+          cd ClaudeVision/ios
+          xcodebuild build \
+            -project ClaudeVision.xcodeproj \
+            -scheme ClaudeVision \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            DEVELOPMENT_TEAM="$TEAM_ID" \
+            META_APP_ID="${META_APP_ID:-0}" \
+            CLIENT_TOKEN="$CLIENT_TOKEN" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            2>&1 | tee build.log
+      - name: Package .ipa
+        script: |
+          cd ClaudeVision/ios
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/ClaudeVision.app Payload/
+          APP=Payload/ClaudeVision.app
+          # Ad-hoc sign so the app carries its entitlements; Sideloadly re-signs and keeps them.
+          if [ -d "$APP/Frameworks" ]; then
+            find "$APP/Frameworks" -maxdepth 1 \( -name '*.framework' -o -name '*.dylib' \) \
+              -exec codesign --force --sign - {} \;
+          fi
+          codesign --force --sign - --entitlements ClaudeVision/ClaudeVision.entitlements "$APP"
+          echo "MetaAppID: $(/usr/libexec/PlistBuddy -c 'Print :MWDAT:MetaAppID' "$APP/Info.plist")"
+          zip -qr ClaudeVision.ipa Payload
+    artifacts:
+      - ClaudeVision/ios/ClaudeVision.ipa
+      - ClaudeVision/ios/build.log
