@@ -206,6 +206,8 @@ async function generateTTS(text: string): Promise<string | undefined> {
           model_id: ELEVENLABS_MODEL,
           voice_settings: { stability: 0.5, similarity_boost: 0.75 },
         }),
+        // The reply waits for this audio: never let a stalled request hold the answer back.
+        signal: AbortSignal.timeout(15_000),
       }
     )
     if (!resp.ok) {
