@@ -7,14 +7,15 @@ Started on the laptop, handed to the PC for the night: the agent there follows
 
 1. [x] Barge-in: "stop" / "wait" / "Hey Claude" cuts off a reply; other talk is ignored.
 2. [x] End the conversation by voice ("okay, that's good", "thanks", "stop"): no follow-up window.
-3. [ ] Get the branch green on CI (status unknown at handoff).
-4. [ ] Bug hunt: SessionViewModel, RayBanManager, SpeechManager, HostManager, server.ts: races,
-       stuck states (deaf when wanted, listening when not), leaks.
-5. [ ] Make the app more useful (pick by value, log each):
-       - "repeat that" / "say that again" replays the last reply locally
-       - "shorter" / "more detail" follow-ups
-       - blur check before sending a snapshot (retake once if too blurry)
-6. [ ] Tests for each new pure function.
+3. [x] Get the branch green on CI (`22232e6` was green when the PC took over).
+3b. [x] "Switch to the PC" didn't stick (user-reported, top priority).
+4. [~] Bug hunt: SessionViewModel, RayBanManager, SpeechManager, HostManager, server.ts: races,
+       stuck states (deaf when wanted, listening when not), leaks. (ongoing)
+5. [x] Make the app more useful:
+       - [x] "repeat that" / "say that again" replays the last reply locally
+       - [x] "shorter" / "more detail" follow-ups
+       - [x] blur check: send the sharpest frame of a short window
+6. [x] Tests for each new pure function.
 
 ## Done
 
@@ -22,11 +23,41 @@ Started on the laptop, handed to the PC for the night: the agent there follows
 - `60a53be`: barge-in keeps listening after a non-interrupting final result; `overnight/**` builds on push.
 - Barge-in restarts the glasses recognizer every ~50 s during long replies; handoff to the PC.
 
+On the PC (overnight agent):
+- `582ee5f` **"Switch to the PC" sticks.** Cause confirmed: after "switch to …", routing step 2
+  (activity match) ran before the current host, so the laptop's recent work matching the question
+  won; the follow-up rule then kept everything on the laptop. Now a host picked by voice or by
+  tapping the chip beats activity matching (`currentChosen` in `HostRouting.route`) until the next
+  reconnect. The chip tap also clears the follow-up host now, as the voice command did.
+  Test: `testChosenHostBeatsActivityMatch`. A late reply from the laptop doesn't change the routing
+  (it only sets who's announced).
+- `f9ac336` Tap-to-interrupt no longer starts listening twice; `observeSpeechCompletion` keeps one
+  subscription (it added one per reply that was never removed); ElevenLabs reply audio that fails
+  to download is spoken with the phone voice instead of silently dropped (fetch times out at 15 s).
+- `3b693a8` **"Repeat that"** (also "say that again", "what did you say", "I didn't catch that")
+  replays the last reply locally. **"Shorter"** / "too long" / "TL;DR" and **"tell me more"** /
+  "more detail" ask the host that answered to answer again. Whole utterances only.
+- `d4aa6e7` **Sharper snapshots:** the glasses snapshot scores frames (Laplacian variance) for up
+  to 0.7 s and sends the sharpest, stopping early on a sharp one. Logged as "sharpness N (best of M)".
+- `42bcfa1` **No more lost questions:** if a send fails the bridge reconnects and resends; after
+  12 s without success the phone says "That didn't reach PC" instead of ticking for 90 s. A failed
+  ping now reconnects immediately (dead sockets used to look open).
+- Server: `/token` checked the Host header (spoofable from the network); now the real address.
+  Upload file names sanitized; `phone.log` rotates at 5 MB; inbox/outbox files older than 7 days
+  are pruned at start and every 6 h.
+
 ## Decisions made without asking
 
 - "Stop" ends the conversation (no follow-up). "Wait" / "hold on" only pause and keep listening.
 - "That's good" / "thanks" interrupt a reply only as a whole utterance, so talking to a friend
   ("thanks for the coffee") doesn't cut Claude off.
+- A picked host stays picked until the app reconnects (then the default/first-online rule applies
+  again). Naming a host inside a question still sends just that question there.
+- "Keep going" / "go on" are *not* "more detail": they usually mean "continue the task".
+- "What" on its own counts as "repeat that"; "what was that sign" is a normal question.
+- Blur check picks the sharpest frame instead of "retake once": the stream is already running,
+  so looking at a few more frames costs at most 0.7 s and no second camera start.
+- Old inbox/outbox files are deleted after 7 days. Memory photos are separate copies, unaffected.
 
 ## Morning test checklist
 
@@ -35,6 +66,14 @@ Started on the laptop, handed to the PC for the night: the agent there follows
 - [ ] While Claude talks, say "Hey Claude, what about …": it stops and that question is sent.
 - [ ] While Claude talks, chat with someone: the reply keeps going.
 - [ ] After a reply, say "okay, that's good": no more listening until the next double-tap.
+- [ ] With PC and laptop both on: "switch to the PC", then ask about something the laptop was
+      working on: the **PC** answers. Same after tapping the PC chip.
+- [ ] After a reply: "repeat that" → same answer again, instantly. "Shorter" → a 1–2 sentence
+      version. "Tell me more" → a longer one.
+- [ ] Tap the stop button while Claude talks: it stops and listens once (no double "Yeah?"/beep).
+- [ ] "What's this?" while moving your head a bit: the transcript photo should be sharp. The
+      PC's `phone.log` shows "sharpness N (best of M)": tell me typical numbers.
+- [ ] Kill the PC's channel mid-question: within ~12 s you hear "That didn't reach PC".
 
 ---
 
