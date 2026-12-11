@@ -92,6 +92,7 @@ class SessionViewModel: ObservableObject {
     private var modePromptSentTo: [UUID: String] = [:]
 
     var hasMultipleHosts: Bool { config.hosts.count > 1 }
+    private var batteryWarning = BatteryWarning()
 
     init(config: ClaudeConfig = ClaudeConfig.load()) {
         self.config = config
@@ -122,6 +123,24 @@ class SessionViewModel: ObservableObject {
         rayBanManager.$batteryLevel
             .receive(on: RunLoop.main)
             .assign(to: &$glassesBattery)
+
+        // Say when the glasses battery gets low (20 %, 10 %), only while they're the source.
+        rayBanManager.$batteryLevel
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] level in
+                // Only when nothing else is going on: never over the user or a reply. A later
+                // reading (the level keeps dropping) tries again.
+                guard let self, self.activeFrameSource == .rayBan, self.state == .idle else { return }
+                var warning = self.batteryWarning
+                guard let sentence = warning.update(level: level) else {
+                    self.batteryWarning = warning // keeps the re-arm after charging
+                    return
+                }
+                self.batteryWarning = warning
+                self.speakNotice(sentence)
+            }
+            .store(in: &cancellables)
 
         // Glasses taken off / put back on (only matters when they're the source).
         rayBanManager.$isWorn
