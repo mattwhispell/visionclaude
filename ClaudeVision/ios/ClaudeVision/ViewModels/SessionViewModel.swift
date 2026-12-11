@@ -39,6 +39,7 @@ class SessionViewModel: ObservableObject {
             )
             speechManager.setVoice(config.elevenLabsVoiceId)
             speechManager.appleVoiceId = config.appleVoiceId
+            speechManager.rateMultiplier = config.speechRate
             speechManager.setPauseThreshold(config.speechPauseThreshold)
             rayBanManager.wantsGlassesSpeech = config.glassesSpeechEnabled
             Earcons.shared.isEnabled = config.soundCuesEnabled
@@ -111,6 +112,7 @@ class SessionViewModel: ObservableObject {
         rayBanManager.startMonitoringRegistration()
         startListenerWatchdog()
         speechManager.appleVoiceId = config.appleVoiceId
+        speechManager.rateMultiplier = config.speechRate
         speechManager.configureElevenLabs(
             apiKey: config.elevenLabsAPIKey,
             voiceId: config.elevenLabsVoiceId
@@ -1025,6 +1027,17 @@ class SessionViewModel: ObservableObject {
         // "Repeat that", "shorter", "more detail": about the last reply.
         if let command = ReplyCommand.parse(text), lastSpoken != nil {
             await handleReplyCommand(command)
+            return
+        }
+
+        // "Talk faster" / "slow down": the phone voice's speed, saved in Settings.
+        if let change = SpeechRate.parse(text) {
+            stopListening()
+            currentTranscription = ""
+            config.speechRate = SpeechRate.apply(change, to: config.speechRate)
+            let atLimit = change != .normal && (config.speechRate == SpeechRate.range.upperBound || config.speechRate == SpeechRate.range.lowerBound)
+            let word = change == .faster ? "faster" : (change == .slower ? "slower" : "normal speed")
+            speakNotice(atLimit ? "That's as \(change == .faster ? "fast" : "slow") as it goes." : "Okay, \(word).")
             return
         }
 

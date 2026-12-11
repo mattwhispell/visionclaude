@@ -438,11 +438,14 @@ class SpeechManager: NSObject, ObservableObject {
 
     /// Chosen in Settings; nil (or a voice that's no longer installed) = the best downloaded one.
     var appleVoiceId: String?
+    /// Multiple of the normal speaking rate ("talk faster" / "slow down").
+    var rateMultiplier: Double = 1.0
 
     private func speakWithApple(_ text: String) {
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = appleVoiceId.flatMap(AVSpeechSynthesisVoice.init(identifier:)) ?? Self.bestAppleVoice()
-        utterance.rate = AVSpeechUtteranceDefaultSpeechRate
+        utterance.rate = min(AVSpeechUtteranceMaximumSpeechRate,
+                             max(AVSpeechUtteranceMinimumSpeechRate, AVSpeechUtteranceDefaultSpeechRate * Float(rateMultiplier)))
 
         currentAppleUtterance = utterance
         appleSynthesizer.speak(utterance)

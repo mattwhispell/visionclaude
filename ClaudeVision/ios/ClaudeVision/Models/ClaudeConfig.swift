@@ -21,6 +21,7 @@ struct ClaudeConfig: Codable {
     var followUpWindowSetting: Double?
     var soundCuesSetting: Bool?
     var keepScreenOnWithGlassesSetting: Bool?
+    var speechRateSetting: Double?
 
     /// When to attach a camera snapshot. Auto by default: only for questions that sound visual.
     var snapshotMode: SnapshotMode {
@@ -40,6 +41,12 @@ struct ClaudeConfig: Codable {
     var keepScreenOnWithGlasses: Bool {
         get { keepScreenOnWithGlassesSetting ?? true }
         set { keepScreenOnWithGlassesSetting = newValue }
+    }
+
+    /// Speed of the phone voice (Apple TTS), as a multiple of normal. "Talk faster" / "slow down".
+    var speechRate: Double {
+        get { speechRateSetting ?? SpeechRate.normal }
+        set { speechRateSetting = newValue }
     }
 
     /// Short sounds for listening, sent, reply and error.
