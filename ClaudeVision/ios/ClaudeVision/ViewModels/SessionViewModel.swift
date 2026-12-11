@@ -371,6 +371,7 @@ class SessionViewModel: ObservableObject {
     /// the follow-up window opens afterwards, so "allow" needs no "Hey Claude".
     private func sayApprovalPrompt(_ text: String) {
         if isListeningNow { stopListening() }
+        replyAskedQuestion = true // 30 s to answer without "Hey Claude", not the usual 10
         state = .speaking
         speechManager.preferHighQualityOutput = usesGlassesSpeech
         speechManager.speak(text)
@@ -882,6 +883,11 @@ class SessionViewModel: ObservableObject {
         let startedAt = utteranceStartedAt ?? Date()
         stopListening()
         let command = commandAfterWakeWord(text, startedAt: startedAt)
+        // An approval is waiting: "stop" / "cancel" answer it (deny), they don't end the conversation.
+        if let command, pendingApproval != nil {
+            Task { await handleUserSpeech(command) }
+            return
+        }
         if let command, BargeIn.intent(command) == .end {
             // "Okay, that's good": the conversation is over, no follow-up window.
             print("[Session] Conversation ended by voice: \"\(command.prefix(60))\"")
