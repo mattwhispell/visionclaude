@@ -29,6 +29,13 @@ final class SnapshotPolicyTests: XCTestCase {
         XCTAssertTrue(SnapshotPolicy.looksVisual("what kind of plant is that"))
     }
 
+    func testRememberWhereIPutThis() {
+        XCTAssertTrue(SnapshotPolicy.looksVisual("Remember I left my keys in the kitchen drawer"))
+        XCTAssertTrue(SnapshotPolicy.looksVisual("remember where I parked"))
+        XCTAssertTrue(SnapshotPolicy.looksVisual("I'm putting the passport in the safe"))
+        XCTAssertFalse(SnapshotPolicy.looksVisual("remind me to call mom"))
+    }
+
     func testNonVisualQuestions() {
         XCTAssertFalse(SnapshotPolicy.looksVisual("run the tests on the laptop"))
         XCTAssertFalse(SnapshotPolicy.looksVisual("what's the weather tomorrow"))

@@ -21,7 +21,7 @@ import {
   ListToolsRequestSchema,
   CallToolRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js'
-import { readFileSync, writeFileSync, mkdirSync, statSync, copyFileSync, existsSync } from 'fs'
+import { readFileSync, writeFileSync, mkdirSync, statSync, copyFileSync, existsSync, unlinkSync } from 'fs'
 import { homedir, networkInterfaces } from 'os'
 import { join, extname, basename } from 'path'
 import type { ServerWebSocket } from 'bun'
@@ -33,6 +33,8 @@ const INBOX_DIR = join(STATE_DIR, 'inbox')    // images from phone
 const OUTBOX_DIR = join(STATE_DIR, 'outbox')  // files from Claude
 const ENV_FILE = join(STATE_DIR, '.env')
 const CONTEXT_FILE = join(STATE_DIR, 'context.json') // recent activity, see hooks/context-hook.ts
+const MEMORY_DIR = join(STATE_DIR, 'memories')       // "remember where I put this": photos + notes
+const MEMORY_FILE = join(MEMORY_DIR, 'memories.json')
 
 // Load .env for ElevenLabs key
 try {
@@ -88,7 +90,7 @@ function unauthorized(): Response {
 
 // ── Types ───────────────────────────────────────────────────────────────────
 type WireOut =
-  | { type: 'reply'; id: string; text: string; speak?: string; audio_url?: string }
+  | { type: 'reply'; id: string; text: string; speak?: string; audio_url?: string; image_url?: string }
   | { type: 'status'; status: string }
   | { type: 'thinking'; text: string }
   | { type: 'permission'; request_id: string; tool_name: string; description: string; input_preview: string }
@@ -154,6 +156,82 @@ async function generateTTS(text: string): Promise<string | undefined> {
   }
 }
 
+// ── Memories ("remember where I put this") ──────────────────────────────────
+// Each memory is the user's note plus the photo taken when they said it. Kept on this computer
+// in MEMORY_DIR (the inbox photo is copied, so cleaning the inbox doesn't lose it).
+type Memory = { id: string; ts: string; item: string; note: string; photo?: string }
+
+function loadMemories(): Memory[] {
+  try {
+    const list = JSON.parse(readFileSync(MEMORY_FILE, 'utf8'))
+    return Array.isArray(list) ? list : []
+  } catch {
+    return []
+  }
+}
+
+function saveMemories(list: Memory[]) {
+  mkdirSync(MEMORY_DIR, { recursive: true })
+  writeFileSync(MEMORY_FILE, JSON.stringify(list, null, 2))
+}
+
+const IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp', '.heic'])
+
+function addMemory(item: string, note: string, imagePath?: string): Memory {
+  const id = `m${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`
+  let photo: string | undefined
+  if (imagePath) {
+    const ext = extname(imagePath).toLowerCase()
+    if (!IMAGE_EXTS.has(ext)) throw new Error(`not an image: ${imagePath}`)
+    if (!existsSync(imagePath)) throw new Error(`photo not found: ${imagePath}`)
+    mkdirSync(MEMORY_DIR, { recursive: true })
+    photo = join(MEMORY_DIR, `${id}${ext}`)
+    copyFileSync(imagePath, photo)
+  }
+  const memory: Memory = { id, ts: new Date().toISOString(), item: item.trim(), note: note.trim(), ...(photo ? { photo } : {}) }
+  const list = loadMemories()
+  list.push(memory)
+  saveMemories(list)
+  log(`🧠 remembered ${memory.item}: ${memory.note.slice(0, 60)}${photo ? ' [+photo]' : ''}`)
+  return memory
+}
+
+const STOP_WORDS = new Set(['the', 'a', 'an', 'my', 'i', 'is', 'are', 'where', 'did', 'put', 'left', 'what', 'of', 'to', 'in', 'on', 'it', 'me'])
+
+function words(s: string): string[] {
+  return s.toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').split(/\s+/)
+    .filter(w => w.length > 1 && !STOP_WORDS.has(w))
+    .map(w => w.replace(/(es|s)$/, '')) // keys → key, glasses → glass
+}
+
+/** Memories that share words with the query, best match first, newest first on ties. No query: newest 20. */
+function findMemories(query: string): Memory[] {
+  const list = loadMemories().reverse()
+  const q = new Set(words(query))
+  if (q.size === 0) return list.slice(0, 20)
+  return list
+    .map(m => ({ m, score: words(`${m.item} ${m.note}`).filter(w => q.has(w)).length }))
+    .filter(x => x.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 10)
+    .map(x => x.m)
+}
+
+function forgetMemory(id: string): Memory | undefined {
+  const list = loadMemories()
+  const i = list.findIndex(m => m.id === id)
+  if (i < 0) return undefined
+  const [gone] = list.splice(i, 1)
+  saveMemories(list)
+  if (gone.photo) try { unlinkSync(gone.photo) } catch {}
+  log(`🧠 forgot ${gone.item}`)
+  return gone
+}
+
+function describeMemory(m: Memory): string {
+  return `- id ${m.id} | ${m.ts} | ${m.item}: ${m.note}${m.photo ? ` | photo: ${m.photo}` : ''}`
+}
+
 // ── MCP Channel Server ──────────────────────────────────────────────────────
 const mcp = new Server(
   { name: 'visionclaude', version: '1.0.0' },
@@ -186,6 +264,15 @@ const mcp = new Server(
       'Messages carry a [Mode: <name>] tag. The mode\'s instructions are sent in full only when it changes;',
       'a bare tag means the instructions you were given earlier for that mode still apply.',
       'Messages without a file_path have no picture: answer from the conversation, don\'t describe an image.',
+      '',
+      'MEMORIES ("remember where I put this"):',
+      '- When the user asks you to remember where something is ("remember I left my keys in the kitchen drawer",',
+      '  "remember where I parked"), call remember with the item, a note combining their words with what the photo',
+      '  shows (landmarks, the container, the room), and the message\'s file_path as image_path when there is one.',
+      '  Then confirm briefly out loud. If the message seems cut off, save what you have and ask for the rest.',
+      '- When they ask where something is, call recall with the item. Answer from the note and say how long ago it',
+      '  was saved; Read the photo if the note is unclear, and pass it in reply\'s files so it shows on the phone.',
+      '- "Forget my keys" or "I found my keys": recall it, then forget by id.',
       `The iOS app connects via WebSocket at ws://localhost:${PORT}/ws.`,
     ].join('\n'),
   },
@@ -220,6 +307,38 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
         required: ['message_id', 'text'],
       },
     },
+    {
+      name: 'remember',
+      description: 'Save where the user put something: a short item name, a note, and optionally the photo from their message. Kept on this computer across sessions.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          item: { type: 'string', description: 'What it is, short: "car keys", "passport", "where I parked"' },
+          note: { type: 'string', description: 'Where it is: the user\'s words plus useful details from the photo' },
+          image_path: { type: 'string', description: 'The file_path of the photo from the user\'s message (optional)' },
+        },
+        required: ['item', 'note'],
+      },
+    },
+    {
+      name: 'recall',
+      description: 'Look up saved memories by item or words in the note. Empty query lists the 20 newest. Returns id, time, item, note and photo path.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: 'What they\'re looking for, e.g. "keys"' },
+        },
+      },
+    },
+    {
+      name: 'forget',
+      description: 'Delete a saved memory (and its photo) by the id recall returned.',
+      inputSchema: {
+        type: 'object',
+        properties: { id: { type: 'string' } },
+        required: ['id'],
+      },
+    },
   ],
 }))
 
@@ -237,15 +356,18 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
 
         // Handle file attachments
         const files = (args.files as string[] | undefined) ?? []
+        let imageUrl: string | undefined
         if (files[0]) {
           mkdirSync(OUTBOX_DIR, { recursive: true })
           const ext = extname(files[0]).toLowerCase()
           const out = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}${ext}`
           copyFileSync(files[0], join(OUTBOX_DIR, out))
+          // A picture is shown with the reply on the phone.
+          if (IMAGE_EXTS.has(ext) && ext !== '.heic') imageUrl = `/files/${out}`
         }
 
         const audioUrl = await audioPromise
-        broadcast({ type: 'reply', id, text, speak, audio_url: audioUrl })
+        broadcast({ type: 'reply', id, text, speak, audio_url: audioUrl, image_url: imageUrl })
         logActivity({ ts: new Date().toISOString(), direction: 'out', source: 'claude', text: text.slice(0, 100) })
         log(`→ reply: ${text.slice(0, 80)}${text.length > 80 ? '...' : ''}`)
 
@@ -255,6 +377,30 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
       case 'edit_message': {
         broadcast({ type: 'reply', id: args.message_id as string, text: args.text as string })
         return { content: [{ type: 'text', text: 'ok' }] }
+      }
+
+      case 'remember': {
+        const item = String(args.item ?? '').trim()
+        const note = String(args.note ?? '').trim()
+        if (!item || !note) throw new Error('item and note are required')
+        const imagePath = typeof args.image_path === 'string' && args.image_path.trim() ? args.image_path.trim() : undefined
+        const m = addMemory(item, note, imagePath)
+        return { content: [{ type: 'text', text: `saved ${m.id}${m.photo ? ` with photo ${m.photo}` : ' (no photo)'}` }] }
+      }
+
+      case 'recall': {
+        const query = String(args.query ?? '')
+        const found = findMemories(query)
+        const total = loadMemories().length
+        const text = found.length
+          ? `${found.length} match(es) of ${total} saved (now ${new Date().toISOString()}):\n${found.map(describeMemory).join('\n')}`
+          : `No memories match "${query}" (${total} saved).`
+        return { content: [{ type: 'text', text }] }
+      }
+
+      case 'forget': {
+        const gone = forgetMemory(String(args.id ?? ''))
+        return { content: [{ type: 'text', text: gone ? `forgot ${gone.id} (${gone.item})` : `no memory with id ${args.id}` }] }
       }
 
       default:

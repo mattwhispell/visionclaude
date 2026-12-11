@@ -231,7 +231,8 @@ class SessionViewModel: ObservableObject {
 
     private func handleReply(from host: HostConfig, reply: ChannelReply) {
         let multi = hasMultipleHosts
-        transcript.append(TranscriptMessage(role: .assistant, text: reply.text, hostName: multi ? host.name : nil))
+        transcript.append(TranscriptMessage(role: .assistant, text: reply.text, hostName: multi ? host.name : nil,
+                                            imageURL: reply.imageURL))
         // Claude can't reply while it waits for an approval, so it was answered on the computer.
         if pendingApproval?.host.id == host.id { clearApproval() }
         // A reply from another host (a long job finishing) doesn't answer the pending question.

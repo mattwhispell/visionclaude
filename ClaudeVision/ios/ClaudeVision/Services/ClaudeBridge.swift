@@ -156,8 +156,9 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
                 let replyText = json["text"] as? String ?? ""
                 let speak = (json["speak"] as? String).flatMap { $0.isEmpty ? nil : $0 }
                 let fullAudioUrl = (json["audio_url"] as? String).flatMap { self.host.fileURL($0) }
+                let imageUrl = (json["image_url"] as? String).flatMap { self.host.fileURL($0) }
                 print("[Bridge] \(self.host.name) reply: \(replyText.prefix(80))...")
-                self.onReply?(ChannelReply(text: replyText, speak: speak, audioURL: fullAudioUrl))
+                self.onReply?(ChannelReply(text: replyText, speak: speak, audioURL: fullAudioUrl, imageURL: imageUrl))
 
             case "thinking":
                 let thinkText = json["text"] as? String ?? ""
@@ -356,6 +357,8 @@ struct ChannelReply {
     var speak: String?
     /// Server-made TTS audio (ElevenLabs on the host), already of the spoken version.
     var audioURL: URL?
+    /// A picture Claude attached (e.g. the photo of where something was put).
+    var imageURL: URL?
 
     var spokenText: String { speak ?? text }
 }

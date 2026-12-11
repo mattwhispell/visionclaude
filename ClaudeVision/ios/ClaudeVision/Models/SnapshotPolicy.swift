@@ -41,6 +41,9 @@ enum SnapshotPolicy {
         "is this", "is that", "this one", "that one", "what does it say", "what does this say",
         "how many", "which one", "what am i", "where am i", "in front of me", "over there", "right here",
         "what kind of", "what brand", "what model", "how much is", "how old is",
+        // "Remember where I put this": the photo is saved with the note.
+        "remember where", "remember this", "remember that", "remember i", "i left", "i put", "i parked",
+        "i'm leaving", "im leaving", "i am leaving", "i'm putting", "im putting", "i am putting",
     ]
 
     static func looksVisual(_ question: String) -> Bool {
